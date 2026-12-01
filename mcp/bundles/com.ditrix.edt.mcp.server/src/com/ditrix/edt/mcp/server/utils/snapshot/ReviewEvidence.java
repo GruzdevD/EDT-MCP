@@ -37,7 +37,7 @@ public final class ReviewEvidence
 
     static Path state() { return Activator.getDefault().getStateLocation().toFile().toPath(); }
 
-    private static String owner(AuthenticatedClient client,UUID id) throws IOException
+    static String owner(AuthenticatedClient client,UUID id) throws IOException
     {
         try (var journal = ProjectCommitJournal.open(state().resolve("project-commits"),Clock.systemUTC()))
         {
@@ -81,8 +81,8 @@ public final class ReviewEvidence
         {
             throw SnapshotSourcePolicy.denied();
         }
-        ChangeArtifacts.require(grant,cycle.changeId(),"evidence");
-        ChangeArtifacts.require(grant,cycle.changeId(),"read");
+        ChangeArtifacts.require(grant,cycle.branch(),cycle.changeId(),"evidence");
+        ChangeArtifacts.require(grant,cycle.branch(),cycle.changeId(),"read");
         return access.client();
     }
 

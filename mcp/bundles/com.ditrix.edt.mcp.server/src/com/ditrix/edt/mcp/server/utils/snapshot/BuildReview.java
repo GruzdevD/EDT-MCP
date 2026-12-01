@@ -66,8 +66,8 @@ public record BuildReview(String repoId, String changeId, String projectName, Li
         var grant = grants.stream().filter(g -> projectName.equals(g.name())).findFirst().orElseThrow(SnapshotSourcePolicy::denied);
         if (grant.review() == null) { throw SnapshotSourcePolicy.denied(); }
         grant.review().require(repoId, workTree, branch);
-        ChangeArtifacts.require(grant.review(), changeId, "read");
-        if (!artifacts.isEmpty()) { ChangeArtifacts.require(grant.review(), changeId, "include"); }
+        ChangeArtifacts.require(grant.review(), branch, changeId, "read");
+        if (!artifacts.isEmpty()) { ChangeArtifacts.require(grant.review(), branch, changeId, "include"); }
     }
 
     Selection attach(Selection selection, Repository repo, WindowsSourceTree windows, UUID snapshotId,

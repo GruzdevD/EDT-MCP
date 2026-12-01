@@ -12,16 +12,15 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.Collections;
 import java.util.regex.Pattern;
 
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.revwalk.RevCommit;
-import org.eclipse.jgit.revwalk.RevSort;
 import org.eclipse.jgit.revwalk.RevWalk;
 
 import com.ditrix.edt.mcp.server.protocol.ToolResult;
@@ -65,17 +64,6 @@ public final class ProjectReviewHistory
         T result;
         try
         {
-            // A nested working tree has a different history even when its directory is under this grant.
-            for (Path dir = access.projects().get(0).location(); !dir.equals(root); dir = dir.getParent())
-            {
-                try (var child = access.tree().openProject(dir.toString()); var nested = child.childIfPresent(".git"))
-                {
-                    if (nested != null)
-                    {
-                        throw SnapshotSourcePolicy.denied();
-                    }
-                }
-            }
             result = ProjectSourceManifest.readRepository(access.tree(), root,
                 repo -> reader.read(repo, access.projects().get(0)));
         }
@@ -97,7 +85,7 @@ public final class ProjectReviewHistory
         return result;
     }
 
-    private static ReviewScope requireScope(Access access, String repoId, String branch) throws IOException
+    static ReviewScope requireScope(Access access, String repoId, String branch) throws IOException
     {
         var project = access.projects().get(0);
         var grant = project.grant().review();
@@ -106,12 +94,20 @@ public final class ProjectReviewHistory
         {
             throw SnapshotSourcePolicy.denied();
         }
+        Path root = Path.of(grant.workTree());
+        for (Path dir = project.location(); !dir.equals(root); dir = dir.getParent())
+        {
+            try (var child = access.tree().openProject(dir.toString()); var nested = child.childIfPresent(".git"))
+            {
+                if (nested != null) { throw SnapshotSourcePolicy.denied(); }
+            }
+        }
         return grant;
     }
 
     static ToolResult resolve(Repository repo, ReviewScope scope, String branch, String change, String expected) throws IOException
     {
-        ChangeArtifacts.require(scope, change, "read");
+        ChangeArtifacts.require(scope, branch, change, "read");
         return resolve(repo, branch, change, expected);
     }
 
@@ -127,84 +123,164 @@ public final class ProjectReviewHistory
         {
             return incomplete(response, "shallow_history");
         }
-        Pattern subject = Pattern.compile("^(?:\\[[^\\]\\s]+\\]|[^:\\s]+:) (dev-build|design) "
-            + Pattern.quote(change) + "$");
-        List<Phase> phases = new ArrayList<>();
-        List<RevCommit> builds = new ArrayList<>();
-        Map<ObjectId, RevCommit> graph = new HashMap<>();
-        try (var walk = new RevWalk(repo))
+        var key = new IndexKey(repo.getDirectory().getCanonicalPath(), ref.getObjectId().name(), change);
+        HistoryIndex index;
+        synchronized (INDEXES)
         {
-            walk.sort(RevSort.TOPO);
-            walk.markStart(walk.parseCommit(ref.getObjectId()));
-            for (RevCommit commit : walk)
+            index = INDEXES.get(key);
+            if (index == null)
             {
-                if (graph.size() == MAX_COMMITS)
+                if (INDEXES.size() >= 8)
                 {
-                    return incomplete(response, "commit_limit");
+                    INDEXES.remove(INDEXES.keySet().iterator().next());
                 }
-                graph.put(commit, commit);
-                var match = subject.matcher(commit.getShortMessage());
-                if (match.matches())
-                {
-                    if (phases.size() == MAX_PHASES)
-                    {
-                        return incomplete(response, "phase_limit");
-                    }
-                    phases.add(new Phase(commit.name(), commit.getTree().name(),
-                        Arrays.stream(commit.getParents()).map(RevCommit::name).toList(), match.group(1)));
-                    if (match.group(1).equals("dev-build"))
-                    {
-                        builds.add(commit);
-                    }
-                }
+                index = new HistoryIndex(change);
+                INDEXES.put(key, index);
             }
         }
-        response.put("phases", phases);
-        if (builds.isEmpty())
-        {
-            return incomplete(response, "build_missing");
-        }
-        List<Range> deltas = new ArrayList<>();
-        for (int i = builds.size() - 1; i >= 0; i--)
-        {
-            RevCommit build = builds.get(i);
-            if (build.getParentCount() != 1 || i + 1 < builds.size() && !ancestor(graph, builds.get(i + 1), build))
-            {
-                return incomplete(response, "ambiguous_build_history");
-            }
-            deltas.add(new Range(build.getParent(0).name(), build.name()));
-        }
-        String base = deltas.get(0).fromSha();
-        String last = builds.get(0).name();
-        if (expected != null && !last.equalsIgnoreCase(expected))
-        {
-            return incomplete(response, "expected_final_mismatch");
-        }
-        return response.put("complete", true).put("baseSha", base).put("finalSha", last)
-            .put("range", new Range(base, last)).put("buildDeltas", deltas);
+        return index.resolve(repo, ref.getObjectId(), response, expected);
     }
 
-    private static boolean ancestor(Map<ObjectId, RevCommit> graph, RevCommit wanted, RevCommit tip)
+    private record IndexKey(String repository, String head, String change) { }
+    private static final Map<IndexKey, HistoryIndex> INDEXES = new LinkedHashMap<>(16, 0.75f, true);
+
+    private static final class Frame
     {
-        var queue = new ArrayDeque<RevCommit>();
-        Set<ObjectId> seen = new HashSet<>();
-        queue.push(tip);
-        while (!queue.isEmpty())
+        final RevCommit commit;
+        final String phase;
+        int nextParent;
+        int latestBuild = -1;
+
+        Frame(RevCommit commit, String phase)
         {
-            RevCommit c = queue.pop();
-            if (seen.add(c))
+            this.commit = commit;
+            this.phase = phase;
+            commit.disposeBody();
+        }
+    }
+
+    /** Postorder gives each parent a verified build frontier before its children. No Git handles survive a request. */
+    private static final class HistoryIndex
+    {
+        final Pattern design;
+        final Pattern build;
+        final ArrayDeque<Frame> pending = new ArrayDeque<>();
+        final Map<ObjectId, Integer> completed = new HashMap<>();
+        final List<Phase> phases = new ArrayList<>();
+        final List<Range> deltas = new ArrayList<>();
+        String reason;
+        boolean finished;
+
+        HistoryIndex(String change)
+        {
+            String prefix = "(?:(?:\\[[^\\]\\s]+\\]|[^:\\s]+:) )?";
+            design = Pattern.compile(prefix + "design " + Pattern.quote(change) + "(?:: .+)?");
+            build = Pattern.compile(prefix + "dev-build " + Pattern.quote(change));
+        }
+
+        void push(RevWalk walk, ObjectId id) throws IOException
+        {
+            RevCommit commit = walk.parseCommit(id);
+            String subject = commit.getShortMessage();
+            String phase = null;
+            if (build.matcher(subject).matches())
             {
-                if (c.equals(wanted))
+                phase = "dev-build";
+            }
+            else if (design.matcher(subject).matches())
+            {
+                phase = "design";
+            }
+            pending.push(new Frame(commit, phase));
+        }
+
+        synchronized ToolResult resolve(Repository repo, ObjectId head, ToolResult response, String expected) throws IOException
+        {
+            if (!finished)
+            {
+                try (var walk = new RevWalk(repo))
                 {
-                    return true;
+                    if (pending.isEmpty())
+                    {
+                        push(walk, head);
+                    }
+                    for (int steps = 0; steps < MAX_COMMITS && !pending.isEmpty() && reason == null; steps++)
+                    {
+                        Frame frame = pending.peek();
+                        if (frame.nextParent < frame.commit.getParentCount())
+                        {
+                            ObjectId parent = frame.commit.getParent(frame.nextParent);
+                            Integer latest = completed.get(parent);
+                            if (latest == null)
+                            {
+                                push(walk, parent);
+                            }
+                            else
+                            {
+                                frame.latestBuild = Math.max(frame.latestBuild, latest);
+                                frame.nextParent++;
+                            }
+                        }
+                        else
+                        {
+                            finishFrame(frame);
+                        }
+                    }
                 }
-                for (var p : graph.get(c).getParents())
+                if (!pending.isEmpty() && reason == null)
                 {
-                    queue.push(p);
+                    return incomplete(response, "index_in_progress");
+                }
+                finished = true;
+                pending.clear();
+                completed.clear();
+                Collections.reverse(phases);
+            }
+            if (reason != null)
+            {
+                return incomplete(response, reason);
+            }
+            response.put("phases", phases);
+            if (deltas.isEmpty())
+            {
+                return incomplete(response, "build_missing");
+            }
+            String last = deltas.get(deltas.size() - 1).toSha();
+            if (expected != null && !last.equalsIgnoreCase(expected))
+            {
+                return incomplete(response, "expected_final_mismatch");
+            }
+            String base = deltas.get(0).fromSha();
+            return response.put("complete", true).put("baseSha", base).put("finalSha", last)
+                .put("range", new Range(base, last)).put("buildDeltas", deltas);
+        }
+
+        void finishFrame(Frame frame)
+        {
+            RevCommit commit = frame.commit;
+            if (frame.phase != null)
+            {
+                if (phases.size() == MAX_PHASES)
+                {
+                    reason = "phase_limit";
+                    return;
+                }
+                phases.add(new Phase(commit.name(), commit.getTree().name(),
+                    Arrays.stream(commit.getParents()).map(RevCommit::name).toList(), frame.phase));
+                if (frame.phase.equals("dev-build"))
+                {
+                    if (commit.getParentCount() != 1 || frame.latestBuild != deltas.size() - 1)
+                    {
+                        reason = "ambiguous_build_history";
+                        return;
+                    }
+                    frame.latestBuild = deltas.size();
+                    deltas.add(new Range(commit.getParent(0).name(), commit.name()));
                 }
             }
+            completed.put(commit.copy(), frame.latestBuild);
+            pending.pop();
         }
-        return false;
     }
 
     private static ToolResult incomplete(ToolResult response, String reason)

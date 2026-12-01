@@ -29,6 +29,12 @@ import com.ditrix.edt.mcp.server.tools.impl.InspectProjectSnapshotTool;
 import com.ditrix.edt.mcp.server.tools.impl.InspectProjectVersionTool;
 import com.ditrix.edt.mcp.server.tools.impl.InspectChangeEvidenceTool;
 import com.ditrix.edt.mcp.server.tools.impl.WriteChangeArtifactTool;
+import com.ditrix.edt.mcp.server.tools.impl.CoordinateChangeTool;
+import com.ditrix.edt.mcp.server.tools.impl.PublishVerifiedCommitTool;
+import com.ditrix.edt.mcp.server.tools.impl.PrepareHarnessWorktreeTool;
+import com.ditrix.edt.mcp.server.tools.impl.InspectOpenSpecTool;
+import com.ditrix.edt.mcp.server.tools.impl.ManageHarnessRunTool;
+import com.ditrix.edt.mcp.server.tools.impl.ManageOpenSpecChangeTool;
 import com.ditrix.edt.mcp.server.tools.impl.ReadChangeArtifactTool;
 import com.ditrix.edt.mcp.server.tools.impl.StageVerifiedEntriesTool;
 import com.ditrix.edt.mcp.server.tools.impl.ResolveProjectReviewTool;
@@ -257,6 +263,12 @@ public class McpProtocolHandler
             || InspectProjectVersionTool.NAME.equals(name)
             || InspectChangeEvidenceTool.NAME.equals(name)
             || WriteChangeArtifactTool.NAME.equals(name)
+            || CoordinateChangeTool.NAME.equals(name)
+            || PublishVerifiedCommitTool.NAME.equals(name)
+            || PrepareHarnessWorktreeTool.NAME.equals(name)
+            || InspectOpenSpecTool.NAME.equals(name)
+            || ManageHarnessRunTool.NAME.equals(name)
+            || ManageOpenSpecChangeTool.NAME.equals(name)
             || ReadChangeArtifactTool.NAME.equals(name)
             || StageVerifiedEntriesTool.NAME.equals(name)
             || ResolveProjectReviewTool.NAME.equals(name)

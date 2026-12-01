@@ -35,6 +35,7 @@ public final class ChangeArtifacts
     private static final Map<String, String> FIXED = Map.ofEntries(Map.entry("proposal", "proposal.md"),
         Map.entry("design", "design.md"), Map.entry("tasks", "tasks.md"), Map.entry("designReview", "design-review.md"),
         Map.entry("buildReview", "dev-build-review.md"), Map.entry("iterationLog", "iteration-log.md"),
+        Map.entry("designVisual", "design-visual.md"), Map.entry("exploreSummary", "explore-summary.md"),
         Map.entry("metadataPlan", "metadata-plan.md"), Map.entry("metadataReview", "metadata-review.md"),
         Map.entry("prepassExclusions", "bsl-prepass-exclusions.txt"));
     private static final Map<String,String> EVIDENCE = Map.of("boundary","metadata-boundary-", "raw","metadata-raw-",
@@ -64,9 +65,9 @@ public final class ChangeArtifacts
             && !value.matches("(?:con|prn|aux|nul|com[1-9]|lpt[1-9])");
     }
 
-    static void require(ReviewScope grant, String change, String permission) throws IOException
+    static void require(ReviewScope grant, String branch, String change, String permission) throws IOException
     {
-        if (!validId(change) || grant.changes() == null || !grant.changes().getOrDefault(change, Set.of()).contains(permission))
+        if (!grant.allows(branch,change,permission))
         {
             throw SnapshotSourcePolicy.denied();
         }
@@ -104,7 +105,7 @@ public final class ChangeArtifacts
         }
         if (requested != null) { requested.relative(); }
         return ProjectReviewHistory.withRepository(q.repoId(), q.projectName(), q.branch(), (repo, scoped) -> {
-            require(scoped.grant().review(), q.changeId(), "read");
+            require(scoped.grant().review(), q.branch(), q.changeId(), "read");
             String prefix = prefix(q.changeId());
             if (q.commitSha() == null)
             {

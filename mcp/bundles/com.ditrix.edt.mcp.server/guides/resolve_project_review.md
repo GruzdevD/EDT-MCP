@@ -4,6 +4,6 @@
 
 Use the repository and branch from the project's review grant. The server fixes observedHead at request start and walks reachable history. It recognizes exact bracketed and legacy ticket subjects for dev-build and design. phases lists the matching SHAs, trees and parents, including design commits after the final build. buildDeltas contains just the before/after SHAs for each build in order. range covers everything from the parent of the earliest build to the last build, including intervening merges. Use buildDeltas for attribution.
 
-Check complete before consuming the range. An ambiguous build chain, multi-parent build, missing base, absent build or budget (4096 commits, 128 matching phases) yields incomplete history. Supply expectedFinal to detect a change in the final build.
+The ticket prefix is optional for both phases. Design subjects can have a colon and a description after the exact change name. Check complete before consuming the range. On index_in_progress, repeat the request for another bounded portion of the ancestry check. Progress belongs to the observed head and change. A shallow history, ambiguous build chain, multi-parent build, absent build or more than 128 matching phases yields incomplete history. Supply expectedFinal to detect a change in the final build.
 
 Named change resolution requires the read action for that change on the selected branch.

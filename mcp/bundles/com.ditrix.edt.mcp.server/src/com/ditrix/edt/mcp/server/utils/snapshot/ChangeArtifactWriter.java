@@ -65,7 +65,7 @@ public final class ChangeArtifactWriter
             throw new IOException("Expected a canonical operation UUID.");
         }
         return ProjectReviewHistory.withRepository(q.repoId(), q.projectName(), q.branch(), (repo, scoped) -> {
-            ChangeArtifacts.require(scoped.grant().review(), q.changeId(), permission);
+            ChangeArtifacts.require(scoped.grant().review(), q.branch(), q.changeId(), permission);
             if (!q.branch().equals(repo.getFullBranch())) { throw SnapshotSourcePolicy.denied(); }
             var tree = WindowsSourceTree.load();
             Path change = repo.getWorkTree().toPath().resolve(ChangeArtifacts.prefix(q.changeId()));
@@ -73,7 +73,9 @@ public final class ChangeArtifactWriter
             try (var parent = disk.open(change,false,false))
             {
                 // Keep the existing change pinned, including when creating an evidence child.
-                if (parent.readIfPresent("proposal.md", ChangeArtifacts.MAX_BYTES) == null) { throw SnapshotSourcePolicy.denied(); }
+                if (parent.readIfPresent("proposal.md", ChangeArtifacts.MAX_BYTES) == null
+                    && !("proposal".equals(request.key().kind()) && "create".equals(request.operation())
+                        && parent.readIfPresent(".openspec.yaml",65536) != null)) { throw SnapshotSourcePolicy.denied(); }
                 return writeAt(disk, request, payload);
             }
         });

@@ -36,8 +36,13 @@ final class ProjectCommitJournal implements AutoCloseable
 
     enum Phase { PREPARED, PUBLISHED, COMMITTED }
 
-    record Scope(String workTree, List<Grant> grants, List<Grant> selected, BuildReview build)
+    record Scope(String workTree, List<Grant> grants, List<Grant> selected, BuildReview build,boolean atomicPhase)
     {
+        Scope(String workTree,List<Grant> grants,List<Grant> selected,BuildReview build)
+        {
+            this(workTree,grants,selected,build,false);
+        }
+
         Scope(String workTree, List<Grant> grants, List<Grant> selected)
         {
             this(workTree, grants, selected, null);
@@ -157,8 +162,8 @@ final class ProjectCommitJournal implements AutoCloseable
                         .findFirst().orElseThrow(SnapshotSourcePolicy::denied).grant().review();
                     if (grant == null) { throw SnapshotSourcePolicy.denied(); }
                     grant.require(query.repoId(), Path.of(scope.workTree()), prepared.branch());
-                    ChangeArtifacts.require(grant,query.changeId(),"evidence");
-                    ChangeArtifacts.require(grant,query.changeId(),"read");
+                    ChangeArtifacts.require(grant,query.branch(),query.changeId(),"evidence");
+                    ChangeArtifacts.require(grant,query.branch(),query.changeId(),"read");
                     rows.add(java.util.Map.of("planId",id,"parent",prepared.parent(),"treeId",prepared.tree(),
                         "commitSha",prepared.commit(),"phase",receipt.phase(),"retainUntil",java.time.Instant.ofEpochMilli(receipt.expiresAt()).toString()));
                 }
@@ -212,6 +217,33 @@ final class ProjectCommitJournal implements AutoCloseable
         };
     }
 
+    ProjectCommitExecution.Journal resume(UUID id,Receipt existing)
+    {
+        return new ProjectCommitExecution.Journal()
+        {
+            public void prepare(Prepared prepared) throws IOException
+            {
+                if (!existing.prepared().equals(prepared)) { throw ProjectCommitPlan.stale(); }
+            }
+            public void discard() { /* Keep the original receipt for another safe retry. */ }
+            public void published() throws IOException { save(id,existing.transition(Phase.PUBLISHED,clock)); }
+            public void finish() throws IOException { ProjectCommitJournal.this.finish(id,existing); }
+        };
+    }
+
+    void supersede(UUID id,Receipt expected) throws IOException
+    {
+        if (!expected.scope().atomicPhase() || expected.phase() != Phase.PREPARED || !expected.equals(read(path(id))))
+        { throw ProjectCommitPlan.stale(); }
+        Files.delete(path(id));
+    }
+
+    boolean needsRecovery(UUID id) throws IOException
+    {
+        var receipt = read(path(id));
+        return receipt != null && receipt.phase() != Phase.COMMITTED;
+    }
+
     private void prune(String workTree) throws IOException
     {
         int count = 0;
@@ -229,7 +261,7 @@ final class ProjectCommitJournal implements AutoCloseable
                     Files.delete(file);
                     continue;
                 }
-                if (receipt.phase() != Phase.COMMITTED && workTree.equalsIgnoreCase(receipt.scope().workTree()))
+                if (!receipt.scope().atomicPhase() && receipt.phase() != Phase.COMMITTED && workTree.equalsIgnoreCase(receipt.scope().workTree()))
                 {
                     throw new IOException("A previous project commit in this repository needs recovery. Retry its plan ID.");
                 }
@@ -287,9 +319,9 @@ final class ProjectCommitJournal implements AutoCloseable
         replace(path(id), data);
     }
 
-    private void replace(Path destination, byte[] data) throws IOException
+    static void replace(Path destination, byte[] data) throws IOException
     {
-        Path temp = Files.createTempFile(root, "commit-", ".tmp");
+        Path temp = Files.createTempFile(destination.getParent(), "commit-", ".tmp");
         try
         {
             try (FileChannel out = FileChannel.open(temp, StandardOpenOption.WRITE))

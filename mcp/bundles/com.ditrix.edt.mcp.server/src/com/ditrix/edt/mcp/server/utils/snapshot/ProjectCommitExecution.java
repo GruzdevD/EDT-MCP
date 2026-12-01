@@ -128,7 +128,7 @@ final class ProjectCommitExecution
             try (SourceGuard pinned = sources.pin())
             {
                 PersonIdent identity = new PersonIdent(repository);
-                ObjectId commit = writeCommit(repository, plan, identity);
+                ObjectId commit = writeCommit(repository,plan,identity);
                 List<Edit> edits = plan.edits();
                 var prepared = new Prepared(selection.branch(), selection.parent().name(), commit.name(),
                     plan.tree().name(), describeIndexChanges(locks.index, edits));
@@ -256,7 +256,7 @@ final class ProjectCommitExecution
         }
     }
 
-    private static ObjectId writeCommit(Repository repository, Plan plan, PersonIdent identity) throws IOException
+    static ObjectId writeCommit(Repository repository, Plan plan, PersonIdent identity) throws IOException
     {
         try (var revisions = new RevWalk(repository); var inserter = repository.newObjectInserter())
         {
@@ -279,7 +279,7 @@ final class ProjectCommitExecution
         }
     }
 
-    private static List<IndexChange> describeIndexChanges(DirCache index, List<Edit> edits)
+    static List<IndexChange> describeIndexChanges(DirCache index, List<Edit> edits)
     {
         List<IndexChange> values = new ArrayList<>(edits.size());
         for (Edit edit : edits)

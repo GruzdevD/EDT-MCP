@@ -45,7 +45,7 @@ public final class ResolveProjectReviewTool implements IMcpTool
     public String getOutputSchema()
     {
         return JsonSchemaBuilder.object().booleanProperty("success", "Whether the query succeeded.", true)
-            .booleanProperty("complete", "Full and unambiguous ancestry, up to " + ProjectReviewHistory.MAX_COMMITS + " commits.")
+            .booleanProperty("complete", "Full and unambiguous ancestry. Repeat the request on index_in_progress.")
             .stringProperty("reason", "Incomplete history reason.").stringProperty("observedHead", "Branch tip at request start.")
             .stringProperty("baseSha", "Parent of earliest build.").stringProperty("finalSha", "Latest build.")
             .objectProperty("range", "Base to final endpoints.")

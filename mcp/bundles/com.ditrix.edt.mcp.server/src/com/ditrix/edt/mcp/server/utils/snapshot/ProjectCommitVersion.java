@@ -71,6 +71,10 @@ final class ProjectCommitVersion
                 }
                 String binding = GsonProvider.toJson(List.of(project.grant().location(),
                     project.grant().extensions().stream().sorted().toList(), project.grant().review()));
+                if ("repository".equals(q.scope()))
+                {
+                    return RepositoryVersionReader.read(cursors, q, repo, project.grant().review(), target, base, binding);
+                }
                 Project captured = "perimeter".equals(q.scope()) ? readPerimeter(repo,project,q.branch(),target,base)
                     : readTrees(repo, project, q.branch(), target, base);
                 ToolResult result = ProjectVersionReader.read(cursors, q, captured, binding).put("treeId", target.getTree().name());

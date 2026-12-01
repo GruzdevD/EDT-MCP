@@ -227,46 +227,219 @@ final class WindowsSourceTree
     /** Compare and replace through one exclusive transacted handle, including rollback on failure. */
     byte[] replace(Directory parent, String name, boolean create, int limit, Replacement replacement) throws IOException
     {
-        if (!isComponent(name)) { throw unavailable(); }
-        char[] path = new char[32768];
-        int length = kernel.GetFinalPathNameByHandleW(parent.opened.handle, path, path.length, 1);
-        if (length < 1 || length >= path.length) { throw unavailable(); }
-        WString target = new WString(new String(path, 0, length) + "\\" + name);
+        return transaction(tx -> write(tx, parent, name, create, limit, replacement));
+    }
+
+    interface TxAction<T> { T apply(Pointer transaction) throws IOException; }
+
+    <T> T transaction(TxAction<T> action) throws IOException
+    {
         Ktm manager = Native.load("KtmW32", Ktm.class);
-        Pointer transaction = manager.CreateTransaction(null, null, 0, 0, 0, 15000, null);
-        if (transaction == null || Pointer.nativeValue(transaction) == -1) { throw unavailable(); }
+        Pointer tx = manager.CreateTransaction(null,null,0,0,0,15000,null);
+        if (tx == null || Pointer.nativeValue(tx) == -1) { throw unavailable(); }
         boolean committed = false;
         try
         {
-            Pointer handle = kernel.CreateFileTransactedW(target, 0xc0000000, 0, null, create ? 1 : OPEN_EXISTING,
-                FILE_FLAG_OPEN_REPARSE_POINT, null, transaction, null, null);
-            if (handle == null || Pointer.nativeValue(handle) == -1)
-            {
-                throw new IOException("Artifact conflict or exclusive transactional access unavailable.");
-            }
-            byte[] result;
-            try (Opened file = check(handle, false, parent.opened.volume))
-            {
-                result = replacement.apply(create ? null : file.read(limit));
-                IntByReference count = new IntByReference();
-                if (result.length > limit || !kernel.SetFilePointerEx(handle, 0L, null, 0)
-                    || !kernel.WriteFile(handle, result, result.length, count, null) || count.getValue() != result.length
-                    || !kernel.SetEndOfFile(handle))
-                {
-                    throw unavailable();
-                }
-            }
-            if (!manager.CommitTransaction(transaction))
-            {
-                throw new IOException("Artifact transaction could not be committed.");
-            }
-            committed = true;
+            T result = action.apply(tx);
+            committed = manager.CommitTransaction(tx);
+            if (!committed) { throw unavailable(); }
             return result;
         }
         finally
         {
-            if (!committed) { manager.RollbackTransaction(transaction); }
-            kernel.CloseHandle(transaction);
+            if (!committed) { manager.RollbackTransaction(tx); }
+            kernel.CloseHandle(tx);
+        }
+    }
+
+    private WString childPath(Directory dir,String name) throws IOException
+    {
+        if (!isComponent(name)) { throw unavailable(); }
+        char[] path = new char[32768];
+        int length = kernel.GetFinalPathNameByHandleW(dir.opened.handle,path,path.length,1);
+        if (length < 1 || length >= path.length) { throw unavailable(); }
+        return new WString(new String(path,0,length) + "\\" + name);
+    }
+
+    byte[] write(Pointer tx,Directory parent,String name,boolean create,int limit,Replacement replacement) throws IOException
+    {
+        return write(tx,childPath(parent,name),parent.opened.volume,create,limit,replacement);
+    }
+
+    private byte[] write(Pointer tx,WString target,int volume,boolean create,int limit,Replacement replacement) throws IOException
+    {
+        Pointer handle = kernel.CreateFileTransactedW(target,0xc0000000,0,null,create ? 1 : OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT,null,tx,null,null);
+        if (handle == null || Pointer.nativeValue(handle) == -1)
+        { throw new IOException("Artifact conflict or exclusive transactional access unavailable."); }
+        try (Opened file = check(handle,false,volume))
+        {
+            byte[] result = replacement.apply(create ? null : file.read(limit));
+            IntByReference count = new IntByReference();
+            if (result.length > limit || !kernel.SetFilePointerEx(handle,0L,null,0)
+                || !kernel.WriteFile(handle,result,result.length,count,null) || count.getValue() != result.length
+                || !kernel.SetEndOfFile(handle)) { throw unavailable(); }
+            return result;
+        }
+    }
+
+    void createScaffold(Directory parent,String name,byte[] metadata,Directory receipts,String receipt,byte[] binding,String managedFile,byte[] managed) throws IOException
+    {
+        WString path = childPath(parent,name);
+        transaction(tx -> {
+            if (!kernel.CreateDirectoryTransactedW(null,path,null,tx)) { throw unavailable(); }
+            write(tx,receipts,receipt,true,65536,ignored -> binding);
+            write(tx,receipts,managedFile,true,2048,ignored -> managed);
+            return write(tx,new WString(path + "\\.openspec.yaml"),parent.opened.volume,true,65536,ignored -> metadata);
+        });
+    }
+
+    /** Rename a complete change and update its base specs and recovery receipt as one worktree transition. */
+    void archive(Directory specRoot, Directory changes, Directory archive, Directory receipts, String receipt,
+        byte[] binding, String change, String destination, java.util.Map<String,byte[]> documents,
+        java.util.Map<String,byte[]> before, java.util.Map<String,byte[]> after) throws IOException
+    {
+        WString source = childPath(changes,change);
+        WString target = childPath(archive,destination);
+        int volume = changes.opened.volume;
+        transaction(tx -> {
+            var unseen = new java.util.HashSet<>(documents.keySet());
+            moveArchive(tx,source.toString(),target.toString(),"",documents,unseen,volume);
+            if (!unseen.isEmpty()) { throw unavailable(); }
+            for (String path : after.keySet())
+            {
+                String[] components = path.split("/",-1);
+                if (!"specs".equals(components[0]) || !"spec.md".equals(components[components.length-1])) { throw unavailable(); }
+                writeSpec(tx,childPath(specRoot,components[0]).toString(),volume,components,1,before.get(path),after.get(path));
+            }
+            return write(tx,receipts,receipt,true,65536,ignored -> binding);
+        });
+    }
+
+    private void writeSpec(Pointer tx,String directory,int volume,String[] names,int index,byte[] expected,byte[] next) throws IOException
+    {
+        WString path = new WString(directory);
+        // CreateDirectoryTransacted also returns false for an existing directory; always validate its handle next.
+        kernel.CreateDirectoryTransactedW(null,path,null,tx);
+        try (var pinned = new Directory(txOpen(tx,path,true,volume)))
+        {
+            String name = names[index];
+            if (!isComponent(name) || name.equalsIgnoreCase(".git")) { throw unavailable(); }
+            String child = directory + "\\" + name;
+            if (index + 1 < names.length) { writeSpec(tx,child,volume,names,index+1,expected,next); }
+            else
+            {
+                write(tx,new WString(child),volume,expected == null,512*1024,actual -> {
+                    if (!java.util.Arrays.equals(expected,actual)) { throw new ChangeArtifactWriter.Conflict(); }
+                    return next;
+                });
+            }
+        }
+    }
+
+    private void moveArchive(Pointer tx,String path,String target,String prefix,java.util.Map<String,byte[]> contents,
+        java.util.Set<String> unseen,int volume) throws IOException
+    {
+        if (!kernel.CreateDirectoryTransactedW(null,new WString(target),null,tx)) { throw unavailable(); }
+        try (var dir = new Directory(deletionHandle(path,true,volume,tx)))
+        {
+            for (var entry : dir.entries(4096))
+            {
+                String relative = prefix + entry.name();
+                if (entry.reparsePoint() || entry.name().equalsIgnoreCase(".git") || relative.length() > 512)
+                { throw unavailable(); }
+                String child = path + "\\" + entry.name();
+                if (entry.directory())
+                {
+                    moveArchive(tx,child,target + "\\" + entry.name(),relative + "/",contents,unseen,volume);
+                }
+                else
+                {
+                    if (!unseen.remove(relative)) { throw unavailable(); }
+                    try (var file = deletionHandle(child,false,volume,tx))
+                    {
+                        byte[] bytes = file.read(512*1024);
+                        if (!java.util.Arrays.equals(contents.get(relative),bytes)) { throw unavailable(); }
+                        write(tx,new WString(target + "\\" + entry.name()),volume,true,512*1024,ignored -> bytes);
+                        markDeleted(file);
+                    }
+                }
+            }
+            markDeleted(dir.opened);
+        }
+    }
+
+    private Opened txOpen(Pointer tx,WString path,boolean directory,int volume) throws IOException
+    {
+        int flags = FILE_FLAG_OPEN_REPARSE_POINT | (directory ? FILE_FLAG_BACKUP_SEMANTICS : 0);
+        return check(kernel.CreateFileTransactedW(path,0x80000000,FILE_SHARE_READ | FILE_SHARE_WRITE,null,OPEN_EXISTING,
+            flags,null,tx,null,null),directory,volume);
+    }
+
+    /** Delete only this exact owner record and its empty lock directory in one NTFS transaction. */
+    void releaseLock(Directory parent, String name, byte[] expected) throws IOException
+    {
+        if (!isComponent(name)) { throw unavailable(); }
+        char[] path = new char[32768];
+        int length = kernel.GetFinalPathNameByHandleW(parent.opened.handle, path, path.length, 1);
+        if (length < 1 || length >= path.length) { throw unavailable(); }
+        String lock = new String(path, 0, length) + "\\" + name;
+        Ktm manager = Native.load("KtmW32", Ktm.class);
+        Pointer tx = manager.CreateTransaction(null, null, 0, 0, 0, 15000, null);
+        if (tx == null || Pointer.nativeValue(tx) == -1) { throw unavailable(); }
+        boolean committed = false;
+        try
+        {
+            try (Opened dir = deletionHandle(lock, true, parent.opened.volume, tx))
+            {
+                try (Opened owner = deletionHandle(lock + "\\owner.json", false, dir.volume, tx))
+                {
+                    if (!java.util.Arrays.equals(expected, owner.read(4096))) { throw unavailable(); }
+                    markDeleted(owner);
+                }
+                markDeleted(dir);
+            }
+            committed = manager.CommitTransaction(tx);
+            if (!committed) { throw unavailable(); }
+        }
+        finally
+        {
+            if (!committed) { manager.RollbackTransaction(tx); }
+            kernel.CloseHandle(tx);
+        }
+    }
+
+    private Opened deletionHandle(String path, boolean directory, int volume, Pointer tx) throws IOException
+    {
+        int flags = FILE_FLAG_OPEN_REPARSE_POINT | (directory ? FILE_FLAG_BACKUP_SEMANTICS : 0);
+        Pointer handle = kernel.CreateFileTransactedW(new WString(path), 0x80010000, 0, null, OPEN_EXISTING,
+            flags, null, tx, null, null);
+        if (handle == null || Pointer.nativeValue(handle) == -1) { throw unavailable(); }
+        return check(handle, directory, volume);
+    }
+
+    Handle reserve(com.sun.jna.Pointer tx,Directory dir,String name) throws IOException
+    {
+        int flags = FILE_FLAG_OPEN_REPARSE_POINT | 0x04000000; // FILE_FLAG_DELETE_ON_CLOSE
+        Pointer handle = kernel.CreateFileTransactedW(childPath(dir,name),0xc0010000,0,null,1,flags,null,tx,null,null);
+        return check(handle,false,dir.opened.volume);
+    }
+
+    void deleteChecked(Pointer tx,Directory dir,String name,int limit,Replacement validate) throws IOException
+    {
+        try (var opened = deletionHandle(childPath(dir,name).toString(),false,dir.opened.volume,tx))
+        {
+            validate.apply(opened.read(limit));
+            markDeleted(opened);
+        }
+    }
+
+    private void markDeleted(Opened file) throws IOException
+    {
+        try (Memory disposition = new Memory(1))
+        {
+            disposition.setByte(0, (byte)1);
+            if (!kernel.SetFileInformationByHandle(file.handle, 4, disposition, 1)) { throw unavailable(); }
         }
     }
 
@@ -577,12 +750,15 @@ final class WindowsSourceTree
 
     interface Kernel32 extends StdCallLibrary
     {
+        boolean CreateDirectoryTransactedW(WString template,WString directory,Pointer security,Pointer transaction);
+        boolean MoveFileTransactedW(WString from,WString to,Pointer progress,Pointer data,int flags,Pointer transaction);
         int GetFinalPathNameByHandleW(Pointer handle, char[] path, int size, int flags);
         Pointer CreateFileTransactedW(WString path, int access, int share, Pointer security, int disposition,
             int flags, Pointer template, Pointer transaction, Pointer miniVersion, Pointer extension);
         boolean WriteFile(Pointer handle, byte[] data, int size, IntByReference written, Pointer overlapped);
         boolean SetFilePointerEx(Pointer handle, long position, Pointer newPosition, int method);
         boolean SetEndOfFile(Pointer handle);
+        boolean SetFileInformationByHandle(Pointer handle, int informationClass, Pointer information, int size);
         int GetDriveTypeW(WString root);
         boolean GetVolumeNameForVolumeMountPointW(WString root, char[] volume, int length);
         Pointer CreateFileW(WString name, int access, int share, Pointer security, int disposition, int flags,

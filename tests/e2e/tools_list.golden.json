@@ -436,6 +436,94 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
+    "description": "Coordinate a harness transition and recover its checkpoint. See get_tool_guide('coordinate_change').",
+    "inputSchema": {
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "changeId": {
+          "type": "string"
+        },
+        "checkpoint": {
+          "type": "string"
+        },
+        "expectedRevision": {
+          "type": "string"
+        },
+        "operation": {
+          "enum": [
+            "read",
+            "acquire",
+            "save",
+            "release"
+          ],
+          "type": "string"
+        },
+        "ownerKey": {
+          "type": "string"
+        },
+        "projectName": {
+          "type": "string"
+        },
+        "purpose": {
+          "enum": [
+            "initial",
+            "replacement"
+          ],
+          "type": "string"
+        },
+        "replacementId": {
+          "type": "string"
+        },
+        "repoId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "repoId",
+        "projectName",
+        "branch",
+        "changeId",
+        "operation",
+        "ownerKey"
+      ],
+      "type": "object"
+    },
+    "name": "coordinate_change",
+    "outputSchema": {
+      "properties": {
+        "checkpoint": {
+          "type": "object"
+        },
+        "owner": {
+          "type": "object"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string"
+        },
+        "success": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "success"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Start isolated work on a new Git branch for an EDT project. Parameters and examples: get_tool_guide('create_git_branch').",
     "inputSchema": {
       "properties": {
@@ -3173,6 +3261,95 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
+    "description": "Discover granted OpenSpec inputs or inspect a change status, instructions and validation.",
+    "inputSchema": {
+      "properties": {
+        "artifact": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "changeId": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "projectName": {
+          "type": "string"
+        },
+        "repoId": {
+          "type": "string"
+        },
+        "view": {
+          "enum": [
+            "discovery",
+            "read",
+            "status",
+            "instructions",
+            "validate"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "repoId",
+        "projectName",
+        "branch",
+        "view"
+      ],
+      "type": "object"
+    },
+    "name": "inspect_openspec",
+    "outputSchema": {
+      "properties": {
+        "base64": {
+          "type": "string"
+        },
+        "changePrefixes": {
+          "type": "object"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "data": {
+          "type": "object"
+        },
+        "exitCode": {
+          "type": "integer"
+        },
+        "files": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "nextCursor": {
+          "type": "string"
+        },
+        "observedHead": {
+          "type": "string"
+        },
+        "success": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "success"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Read an immutable manifest or diff page from capture_project_snapshot, or compare two retained snapshots. Full parameters and examples: call get_tool_guide('inspect_project_snapshot').",
     "inputSchema": {
       "properties": {
@@ -3847,6 +4024,217 @@
   },
   {
     "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Discover, start or checkpoint a remote autonomous harness run.",
+    "inputSchema": {
+      "properties": {
+        "base64": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "changeId": {
+          "type": "string"
+        },
+        "expectedRevision": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "operation": {
+          "enum": [
+            "start",
+            "save",
+            "read",
+            "finish"
+          ],
+          "type": "string"
+        },
+        "operationId": {
+          "type": "string"
+        },
+        "ownerKey": {
+          "type": "string"
+        },
+        "projectName": {
+          "type": "string"
+        },
+        "repoId": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "repoId",
+        "projectName",
+        "branch",
+        "operation",
+        "ownerKey"
+      ],
+      "type": "object"
+    },
+    "name": "manage_harness_run",
+    "outputSchema": {
+      "properties": {
+        "base64": {
+          "type": "string"
+        },
+        "changeId": {
+          "type": "string"
+        },
+        "documents": {
+          "type": "object"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "success": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "success"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Create an OpenSpec change or preview and confirm its design/archive commit.",
+    "inputSchema": {
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "changeId": {
+          "type": "string"
+        },
+        "digest": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "operation": {
+          "enum": [
+            "create",
+            "preview",
+            "read",
+            "confirm",
+            "replan",
+            "relocateEvidence"
+          ],
+          "type": "string"
+        },
+        "operationId": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "phase": {
+          "enum": [
+            "design",
+            "archive"
+          ],
+          "type": "string"
+        },
+        "projectName": {
+          "type": "string"
+        },
+        "repoId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "repoId",
+        "projectName",
+        "branch",
+        "changeId",
+        "operation"
+      ],
+      "type": "object"
+    },
+    "name": "manage_openspec_change",
+    "outputSchema": {
+      "properties": {
+        "base64": {
+          "type": "string"
+        },
+        "blobId": {
+          "type": "string"
+        },
+        "commitSha": {
+          "type": "string"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "digest": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "nextOffset": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "operationId": {
+          "type": "string"
+        },
+        "parentSha": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "planId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "success": {
+          "type": "boolean"
+        },
+        "treeId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "success"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
       "destructiveHint": true,
       "openWorldHint": false,
       "readOnlyHint": false
@@ -4131,6 +4519,77 @@
   },
   {
     "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Prepare harness ignore rules or compare tips with an authorized remote.",
+    "inputSchema": {
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "operation": {
+          "enum": [
+            "ignore",
+            "compare"
+          ],
+          "type": "string"
+        },
+        "projectName": {
+          "type": "string"
+        },
+        "remote": {
+          "type": "string"
+        },
+        "repoId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "repoId",
+        "projectName",
+        "branch",
+        "operation"
+      ],
+      "type": "object"
+    },
+    "name": "prepare_harness_worktree",
+    "outputSchema": {
+      "properties": {
+        "ahead": {
+          "type": "integer"
+        },
+        "behind": {
+          "type": "integer"
+        },
+        "localSha": {
+          "type": "string"
+        },
+        "remoteSha": {
+          "type": "string"
+        },
+        "rules": {
+          "type": "object"
+        },
+        "status": {
+          "type": "string"
+        },
+        "success": {
+          "type": "boolean"
+        },
+        "trackedCache": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "success"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
       "idempotentHint": false,
       "openWorldHint": false,
       "readOnlyHint": true
@@ -4216,6 +4675,76 @@
         },
         "treeId": {
           "type": "string"
+        }
+      },
+      "required": [
+        "success"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Publish a confirmed plan SHA to its permitted remote branch.",
+    "inputSchema": {
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "commitSha": {
+          "type": "string"
+        },
+        "expectedRemote": {
+          "type": "string"
+        },
+        "planId": {
+          "type": "string"
+        },
+        "projectName": {
+          "type": "string"
+        },
+        "remote": {
+          "type": "string"
+        },
+        "repoId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "repoId",
+        "projectName",
+        "branch",
+        "remote",
+        "planId",
+        "commitSha",
+        "expectedRemote"
+      ],
+      "type": "object"
+    },
+    "name": "publish_verified_commit",
+    "outputSchema": {
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "commitSha": {
+          "type": "string"
+        },
+        "observedSha": {
+          "type": "string"
+        },
+        "remote": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "success": {
+          "type": "boolean"
         }
       },
       "required": [

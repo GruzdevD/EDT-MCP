@@ -18,8 +18,20 @@ import com.google.gson.JsonObject;
 
 /** Optional server policy for versioned review, independent of ordinary snapshot access. */
 record ReviewScope(String repoId, String workTree, Set<String> branches, Set<String> stageBranches,
-    Map<String, Set<String>> changes, Set<String> perimeterPaths)
+    Map<String, Set<String>> changes, Set<String> perimeterPaths, boolean repositoryInventory, boolean repositoryContent,
+    Map<String, Map<String,String>> publishTargets, Set<String> contextBranches, Set<String> ignoreBranches,
+    Map<String,Map<String,String>> compareTargets, Set<String> runBranches, Map<String,Set<String>> changePrefixes)
 {
+    ReviewScope(String repoId, String workTree, Set<String> branches, Set<String> stageBranches,
+        Map<String, Set<String>> changes, Set<String> perimeterPaths, boolean inventory, boolean content)
+    {
+        this(repoId,workTree,branches,stageBranches,changes,perimeterPaths,inventory,content,Map.of(),Set.of(),Set.of(),Map.of(),Set.of(),Map.of());
+    }
+    ReviewScope(String repoId, String workTree, Set<String> branches, Set<String> stageBranches,
+        Map<String, Set<String>> changes, Set<String> perimeterPaths)
+    {
+        this(repoId, workTree, branches, stageBranches, changes, perimeterPaths, false, false);
+    }
     ReviewScope(String repoId,String workTree,Set<String> branches,Set<String> stageBranches,Map<String,Set<String>> changes)
     {
         this(repoId,workTree,branches,stageBranches,changes,Set.of());
@@ -60,28 +72,7 @@ record ReviewScope(String repoId, String workTree, Set<String> branches, Set<Str
         {
             throw SnapshotSourcePolicy.denied();
         }
-        var changes = new HashMap<String, Set<String>>();
-        if (review.has("changes"))
-        {
-            for (var entry : review.getAsJsonObject("changes").entrySet())
-            {
-                if (changes.size() >= 128 || !ChangeArtifacts.validId(entry.getKey()))
-                {
-                    throw SnapshotSourcePolicy.denied();
-                }
-                var allowed = new HashSet<String>();
-                for (JsonElement item : entry.getValue().getAsJsonArray())
-                {
-                    if (!item.isJsonPrimitive() || !item.getAsJsonPrimitive().isString()
-                        || !Set.of("read", "write", "report", "append", "include", "evidence").contains(item.getAsString())
-                        || !allowed.add(item.getAsString()))
-                    {
-                        throw SnapshotSourcePolicy.denied();
-                    }
-                }
-                changes.put(entry.getKey(), Set.copyOf(allowed));
-            }
-        }
+        var changes = actions(review,"changes");
         var paths = new java.util.TreeSet<String>();
         if (review.has("perimeterPaths"))
         {
@@ -95,7 +86,100 @@ record ReviewScope(String repoId, String workTree, Set<String> branches, Set<Str
                 }
             }
         }
-        return new ReviewScope(id, location, branches, stage, Map.copyOf(changes),paths);
+        Set<String> contextBranches = SnapshotSourcePolicy.commitBranches(review.get("contextBranches"));
+        Set<String> ignore = SnapshotSourcePolicy.commitBranches(review.get("ignoreBranches"));
+        Set<String> runs = SnapshotSourcePolicy.commitBranches(review.get("runBranches"));
+        if (!branches.containsAll(contextBranches) || !branches.containsAll(ignore) || !branches.containsAll(runs)) { throw SnapshotSourcePolicy.denied(); }
+        return new ReviewScope(id, location, branches, stage, Map.copyOf(changes), paths,
+            flag(review, "repositoryInventory"), flag(review, "repositoryContent"), targets(review,"publishTargets",branches),
+            contextBranches,ignore,targets(review,"compareTargets",branches),runs,actions(review,"changePrefixes"));
+    }
+
+    boolean allows(String branch,String change,String permission) throws IOException
+    {
+        if (!ChangeArtifacts.validId(change)) { return false; }
+        if (changes.containsKey(change)) { return changes.get(change).contains(permission); }
+        if (changePrefixes == null || !changePrefixes.entrySet().stream()
+            .filter(entry -> change.startsWith(entry.getKey()) && change.length() > entry.getKey().length())
+            .max(java.util.Comparator.comparingInt(entry -> entry.getKey().length()))
+            .map(entry -> entry.getValue().contains(permission)).orElse(false))
+        { return false; }
+        if ("create".equals(permission)) { return true; }
+        Path git = Path.of(workTree).resolve(".git");
+        try (var receipts = WindowsSourceTree.load().openRepositoryDirectory(git,git.resolve("openspec-creates"),false,true))
+        {
+            return receipts != null && java.util.Arrays.equals(managedBinding(branch,change),receipts.readIfPresent(managedFile(branch,change),2048));
+        }
+    }
+
+    String managedFile(String branch,String change)
+    {
+        return ProjectSourceManifest.contentIdOf(managedBinding(branch,change)) + ".managed";
+    }
+
+    byte[] managedBinding(String branch,String change)
+    {
+        return (repoId + "\n" + branch + "\n" + change).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    private static Map<String,Set<String>> actions(JsonObject review,String key) throws IOException
+    {
+        var changes = new HashMap<String, Set<String>>();
+        if (review.has(key))
+        {
+            for (var entry : review.getAsJsonObject(key).entrySet())
+            {
+                if (changes.size() >= 128 || !ChangeArtifacts.validId(entry.getKey()))
+                {
+                    throw SnapshotSourcePolicy.denied();
+                }
+                var allowed = new HashSet<String>();
+                for (JsonElement item : entry.getValue().getAsJsonArray())
+                {
+                    if (!item.isJsonPrimitive() || !item.getAsJsonPrimitive().isString()
+                        || !Set.of("read", "write", "report", "append", "include", "evidence", "coordinate", "create", "archive").contains(item.getAsString())
+                        || !allowed.add(item.getAsString()))
+                    {
+                        throw SnapshotSourcePolicy.denied();
+                    }
+                }
+                changes.put(entry.getKey(), Set.copyOf(allowed));
+            }
+        }
+        return Map.copyOf(changes);
+    }
+
+    private static Map<String,Map<String,String>> targets(JsonObject review,String key,Set<String> branches) throws IOException
+    {
+        var result = new HashMap<String,Map<String,String>>();
+        if (review.has(key))
+        {
+            for (var target : review.getAsJsonObject(key).entrySet())
+            {
+                if (!branches.contains(target.getKey())) { throw SnapshotSourcePolicy.denied(); }
+                var remotes = new HashMap<String,String>();
+                for (var remote : target.getValue().getAsJsonObject().entrySet())
+                {
+                    String uri = remote.getValue().getAsString();
+                    if (!remote.getKey().matches("[A-Za-z0-9_-]{1,64}") || uri.length() > 2048 || uri.isBlank())
+                    { throw SnapshotSourcePolicy.denied(); }
+                    remotes.put(remote.getKey(),uri);
+                }
+                result.put(target.getKey(),Map.copyOf(remotes));
+            }
+        }
+        return Map.copyOf(result);
+    }
+
+    private static boolean flag(JsonObject review, String key) throws IOException
+    {
+        if (!review.has(key)) { return false; }
+        JsonElement value = review.get(key);
+        if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean())
+        {
+            throw SnapshotSourcePolicy.denied();
+        }
+        return value.getAsBoolean();
     }
 
     private static String string(JsonObject object, String key) throws IOException

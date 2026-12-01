@@ -48,7 +48,7 @@ public final class InspectProjectVersionTool implements IMcpTool
             .enumProperty("side", "Required for snapshot; commit for commitSha.", "head", "index", "disk", "commit")
             .enumProperty("scope", "Required coverage.", "projectSources", "perimeter", "repository")
             .enumProperty("view", "Read mode.", true, "manifest", "diff", "content", "literalSearch")
-            .stringProperty("fileId", "File handle from this version for content.")
+            .stringProperty("fileId", "Version file handle for content; repository scope takes a Git-relative path for content or diff.")
             .stringProperty("literal", "Exact UTF-8 search text, up to 512 UTF-16 units.")
             .stringProperty("cursor", "Opaque continuation for the same request.").build();
     }
