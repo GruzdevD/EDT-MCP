@@ -17,30 +17,41 @@ public final class ManageHarnessRunTool implements IMcpTool
     @Override public String getInputSchema()
     {
         return JsonSchemaBuilder.object().stringProperty("repoId","Repository alias.",true).stringProperty("projectName","EDT project.",true)
-            .stringProperty("branch","Full checked-out branch.",true).enumProperty("operation","Operation.",true,"start","save","read","finish")
+            .stringProperty("branch","Full checked-out branch.",true)
+            .enumProperty("operation","Operation.",true,"start","save","bind","read","finish","discoverClosed")
             .stringProperty("ownerKey","Private runtime key, 32 random bytes in lowercase hex.",true)
             .stringProperty("runId","Canonical UUID. Omit on discovery.").stringProperty("changeId","Bind with state.md after research.")
             .stringProperty("file","Typed .autopilot document.").stringProperty("expectedRevision","Decimal run revision or absent.")
-            .stringProperty("operationId","Canonical UUID for write retries.").stringProperty("base64","Exact document contents.").build();
+            .stringProperty("operationId","Canonical UUID for a mutation or exact receipt lookup.")
+            .stringProperty("generation","Opaque UUID set on start and required on mutations to that generation.")
+            .stringProperty("base64","Exact document contents.").build();
     }
     @Override public String getOutputSchema()
     {
         return JsonSchemaBuilder.object().booleanProperty("success","Request processed.",true).stringProperty("status","Run status.")
             .stringProperty("runId","Bound run UUID.").integerProperty("revision","Current revision.").objectProperty("documents","Document digests.")
-            .stringProperty("changeId","Bound change.").stringProperty("base64","Requested document.").build();
+            .stringProperty("changeId","Bound change.").stringProperty("base64","Requested document.")
+            .stringProperty("digest","SHA-256 of the requested bytes.").stringProperty("generation","Checkpoint generation.")
+            .stringProperty("operationId","Operation receipt UUID.").stringProperty("resultId","Stable closed result address.")
+            .stringProperty("retainUntil","UTC deadline for reading a closed run.")
+            .stringProperty("reason","Addressed migration reason, if applicable.").build();
     }
-    @Override public String execute(Map<String,String> p)
+    @Override public String execute(Map<String,String> params)
     {
-        String missing = JsonUtils.requireArguments(p,"repoId","projectName","branch","operation","ownerKey");
+        String missing = JsonUtils.requireArguments(params,"repoId","projectName","branch","operation","ownerKey");
         if (missing != null) { return missing; }
         try
         {
-            var q = new HarnessRun.Request(arg(p,"operation"),arg(p,"runId"),arg(p,"changeId"),arg(p,"file"),
-                arg(p,"expectedRevision"),arg(p,"operationId"),arg(p,"base64"));
-            return HarnessRun.execute(arg(p,"repoId"),arg(p,"projectName"),arg(p,"branch"),arg(p,"ownerKey"),q).toJson();
+            var q = new HarnessRun.Request(JsonUtils.extractStringArgument(params, "operation"),
+                JsonUtils.extractStringArgument(params, "runId"), JsonUtils.extractStringArgument(params, "changeId"),
+                JsonUtils.extractStringArgument(params, "file"), JsonUtils.extractStringArgument(params, "expectedRevision"),
+                JsonUtils.extractStringArgument(params, "operationId"), JsonUtils.extractStringArgument(params, "base64"),
+                JsonUtils.extractStringArgument(params, "generation"));
+            return HarnessRun.execute(JsonUtils.extractStringArgument(params, "repoId"),
+                JsonUtils.extractStringArgument(params, "projectName"), JsonUtils.extractStringArgument(params, "branch"),
+                JsonUtils.extractStringArgument(params, "ownerKey"), q).toJson();
         }
         catch (IOException e) { return ToolResult.error(e.getMessage()).toJson(); }
         catch (RuntimeException | LinkageError e) { return ToolResult.error("Invalid run or unavailable checkpoint.").toJson(); }
     }
-    private static String arg(Map<String,String> p,String k) { return JsonUtils.extractStringArgument(p,k); }
 }

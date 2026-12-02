@@ -104,25 +104,21 @@ final class GitBuildInputs
         {
             ProjectReviewHistory.withRepository(d.repoId(),d.projectName(),d.branch(),(repo, scoped) -> {
                 if ((execution && !scoped.grant().yaxunit()) || d.commitSha() == null || !ObjectId.isId(d.commitSha())) { throw SnapshotSourcePolicy.denied(); }
+                String historyBinding = com.ditrix.edt.mcp.server.protocol.GsonProvider.toJson(List.of("buildInputs",
+                    d.repoId(), d.projectName(), execution, scoped.grant().review()));
+                var proof = CommitReachability.prove(repo, d.branch(), List.of(d.commitSha()), historyBinding, d.historyCursor());
+                if (!proof.found())
+                {
+                    throw new CommitReachability.Pending(proof, d);
+                }
                 try (var walk = new RevWalk(repo))
                 {
-                    var ref = repo.exactRef(d.branch());
-                    if (ref == null || ref.isSymbolic() || ref.getObjectId() == null) { throw SnapshotSourcePolicy.denied(); }
-                    walk.markStart(walk.parseCommit(ref.getObjectId()));
-                    int count = 0;
-                    for (var c : walk)
-                    {
-                        if (++count > ProjectReviewHistory.MAX_COMMITS) { break; }
-                        if (c.name().equalsIgnoreCase(d.commitSha()))
-                        {
-                            Project p = project(repo, scoped,c,d.branch(),List.of(), budget);
-                            projects.add(p);
-                            grants.add(scoped.grant());
-                            inputs.add(input(p,scoped.grant(),c.name(),c.getTree().name()));
-                            return true;
-                        }
-                    }
-                    throw SnapshotSourcePolicy.denied();
+                    var commit = walk.parseCommit(ObjectId.fromString(d.commitSha()));
+                    Project project = project(repo, scoped, commit, d.branch(), List.of(), budget);
+                    projects.add(project);
+                    grants.add(scoped.grant());
+                    inputs.add(input(project, scoped.grant(), commit.name(), commit.getTree().name()));
+                    return true;
                 }
             });
         }

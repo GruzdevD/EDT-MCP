@@ -36,6 +36,7 @@ public final class ChangeArtifacts
         Map.entry("design", "design.md"), Map.entry("tasks", "tasks.md"), Map.entry("designReview", "design-review.md"),
         Map.entry("buildReview", "dev-build-review.md"), Map.entry("iterationLog", "iteration-log.md"),
         Map.entry("designVisual", "design-visual.md"), Map.entry("exploreSummary", "explore-summary.md"),
+        Map.entry("concept", "concept.md"), Map.entry("architecture", "architecture.md"), Map.entry("datamodel", "datamodel.md"),
         Map.entry("metadataPlan", "metadata-plan.md"), Map.entry("metadataReview", "metadata-review.md"),
         Map.entry("prepassExclusions", "bsl-prepass-exclusions.txt"));
     private static final Map<String,String> EVIDENCE = Map.of("boundary","metadata-boundary-", "raw","metadata-raw-",
@@ -43,14 +44,25 @@ public final class ChangeArtifacts
 
     private ChangeArtifacts() { }
 
-    public record Query(String repoId, String projectName, String branch, String changeId, String commitSha) { }
+    public record Query(String repoId, String projectName, String branch, String changeId, String commitSha,
+        String historyCursor)
+    {
+        public Query(String repoId, String projectName, String branch, String changeId, String commitSha)
+        {
+            this(repoId, projectName, branch, changeId, commitSha, null);
+        }
+    }
     public record Key(String kind, String itemId)
     {
         String relative() throws IOException
         {
             if (FIXED.containsKey(kind) && itemId == null) { return FIXED.get(kind); }
+            if ("delta".equals(kind) && itemId != null && itemId.length() <= 512
+                && java.util.Arrays.stream(itemId.split("/", -1)).allMatch(ChangeArtifacts::validId))
+            {
+                return "specs/" + itemId + "/spec.md";
+            }
             if (!validId(itemId)) { throw SnapshotSourcePolicy.denied(); }
-            if ("delta".equals(kind)) { return "specs/" + itemId + "/spec.md"; }
             if (EVIDENCE.containsKey(kind))
             {
                 return EVIDENCE.get(kind) + itemId + ("reviewBody".equals(kind) ? ".md" : ".json");
@@ -99,7 +111,7 @@ public final class ChangeArtifacts
     {
         if (!validId(q.changeId()) || !Set.of("list", "read").contains(view)
             || "read".equals(view) != (requested != null) || requested == null && expected != null
-            || q.commitSha() != null && !ObjectId.isId(q.commitSha()))
+            || q.commitSha() != null && !ObjectId.isId(q.commitSha()) || q.commitSha() == null && q.historyCursor() != null)
         {
             throw new IOException("Invalid change artifact request.");
         }
@@ -115,29 +127,46 @@ public final class ChangeArtifacts
                 var disk = new Disk(tree,repo,change);
                 try (var directory = disk.open(change,false,false))
                 {
-                    if (directory.readIfPresent("proposal.md", MAX_BYTES) == null) { throw SnapshotSourcePolicy.denied(); }
+                    if (directory.readIfPresent("proposal.md", MAX_BYTES) == null)
+                    {
+                        if (requested != null && !"exploreSummary".equals(requested.kind())
+                            || !authorizedScaffold(scoped.grant().review(), q, directory))
+                        {
+                            throw SnapshotSourcePolicy.denied();
+                        }
+                        if (requested == null)
+                        {
+                            byte[] summary = directory.readIfPresent("explore-summary.md", MAX_BYTES);
+                            return ToolResult.success().put("repoId", q.repoId()).put("changeId", q.changeId())
+                                .put("source", "workingTree").put("artifacts", summary == null ? List.of()
+                                    : List.of(revision(q, new Key("exploreSummary", null), summary)));
+                        }
+                    }
                     return result(q, requested, expected, disk);
                 }
             }
+            String historyBinding = GsonProvider.toJson(List.of("changeArtifacts", q.repoId(), q.projectName(),
+                q.changeId(), scoped.grant().review()));
+            var proof = CommitReachability.prove(repo, q.branch(), List.of(q.commitSha()), historyBinding, q.historyCursor());
+            if (!proof.found())
+            {
+                throw new CommitReachability.Pending(proof,
+                    new BuildReview.Dependency(q.repoId(), q.projectName(), q.branch(), q.commitSha()));
+            }
             try (var walk = new RevWalk(repo))
             {
-                var ref = repo.exactRef(q.branch());
-                if (ref == null || ref.isSymbolic() || ref.getObjectId() == null) { throw SnapshotSourcePolicy.denied(); }
-                walk.markStart(walk.parseCommit(ref.getObjectId()));
-                int count = 0;
-                for (var c : walk)
-                {
-                    if (++count > ProjectReviewHistory.MAX_COMMITS) { throw SnapshotSourcePolicy.denied(); }
-                    if (c.name().equalsIgnoreCase(q.commitSha()))
-                    {
-                        var source = new Committed(repo, c, prefix);
-                        if (source.bytes("proposal.md") == null) { throw SnapshotSourcePolicy.denied(); }
-                        return result(q, requested, expected, source);
-                    }
-                }
-                throw SnapshotSourcePolicy.denied();
+                var commit = walk.parseCommit(ObjectId.fromString(q.commitSha()));
+                var source = new Committed(repo, commit, prefix);
+                if (source.bytes("proposal.md") == null) { throw SnapshotSourcePolicy.denied(); }
+                return result(q, requested, expected, source).put("observedHead", proof.observedHead());
             }
         });
+    }
+
+    static boolean authorizedScaffold(ReviewScope scope, Query q, WindowsSourceTree.Directory directory)
+        throws IOException
+    {
+        return directory.readIfPresent(".openspec.yaml", 65536) != null && scope.managed(q.branch(), q.changeId());
     }
 
     interface Source
@@ -270,7 +299,7 @@ public final class ChangeArtifacts
         }
         List<Key> keys = new ArrayList<>();
         new TreeMap<>(FIXED).keySet().forEach(kind -> keys.add(new Key(kind, null)));
-        for (var id : source.folders("specs")) { keys.add(new Key("delta", id)); }
+        collectSpecKeys(source, "", keys, 0);
         for (String name : source.names().stream().sorted().toList())
         {
             for (var type : EVIDENCE.entrySet())
@@ -299,5 +328,23 @@ public final class ChangeArtifacts
             }
         }
         return result.put("artifacts", revisions);
+    }
+
+    private static void collectSpecKeys(Source source, String prefix, List<Key> keys, int depth) throws IOException
+    {
+        if (depth > 16)
+        {
+            throw new IOException("Artifact list exceeds the delta directory depth limit.");
+        }
+        for (String folder : source.folders(prefix.isEmpty() ? "specs" : "specs/" + prefix))
+        {
+            if (keys.size() >= MAX_ITEMS * 2)
+            {
+                throw new IOException("Artifact list exceeds the delta directory limit.");
+            }
+            String id = prefix.isEmpty() ? folder : prefix + "/" + folder;
+            keys.add(new Key("delta", id));
+            collectSpecKeys(source, id, keys, depth + 1);
+        }
     }
 }

@@ -225,7 +225,7 @@ public class RunYaxunitTestsTool implements IMcpTool
                 + "file infobase. Supply only selectors and timeout with this argument.") //$NON-NLS-1$
             .stringProperty("candidateInputsId", "Isolated run on an unexpired build preview.")
             .objectProperty("retainCycle", "Reserve durable inputs and terminal evidence before starting.")
-            .objectProperty("commitSource", "Isolated run on repoId, projectName, branch, commitSha and optional ordered dependencies.")
+            .objectProperty("commitSource", "Isolated run on repoId, projectName, branch, commitSha and optional ordered dependencies. Supply a returned historyCursor on the unresolved source or dependency.")
             .stringProperty("launchConfigurationName", //$NON-NLS-1$
                 "Exact runtime-client launch config name (preferred; from list_configurations).") //$NON-NLS-1$
             .stringProperty("projectName", "Live EDT project name (required for a live run without launchConfigurationName).") //$NON-NLS-1$ //$NON-NLS-2$
@@ -587,6 +587,10 @@ public class RunYaxunitTestsTool implements IMcpTool
             JobSnapshot latest = BackgroundJobPolling.await(jobs, job.getId(), wait);
             return latest == null ? ToolResult.error("Snapshot YAxUnit job is unavailable.").toJson() //$NON-NLS-1$
                 : renderStartResult(latest);
+        }
+        catch (com.ditrix.edt.mcp.server.utils.snapshot.CommitReachability.Pending pending)
+        {
+            return pending.result().toJson();
         }
         catch (IOException e)
         {

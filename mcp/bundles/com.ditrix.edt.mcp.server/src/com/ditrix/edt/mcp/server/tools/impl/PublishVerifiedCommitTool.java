@@ -25,21 +25,23 @@ public final class PublishVerifiedCommitTool implements IMcpTool
     @Override public String getOutputSchema()
     {
         return JsonSchemaBuilder.object().booleanProperty("success","Request processed.",true)
-            .stringProperty("status","published, conflict or unknown.").stringProperty("remote","Remote alias.")
+            .stringProperty("status","published, conflict, unknown, denied or expired.").stringProperty("remote","Remote alias.")
             .stringProperty("branch","Destination ref.").stringProperty("commitSha","Requested SHA.")
             .stringProperty("observedSha","Observed remote SHA, all zeros for absent.").build();
     }
-    @Override public String execute(Map<String,String> p)
+    @Override public String execute(Map<String,String> params)
     {
-        String missing = JsonUtils.requireArguments(p,"repoId","projectName","branch","remote","planId","commitSha","expectedRemote");
+        String missing = JsonUtils.requireArguments(params,"repoId","projectName","branch","remote","planId","commitSha","expectedRemote");
         if (missing != null) { return missing; }
         try
         {
-            return VerifiedPublication.publish(arg(p,"repoId"),arg(p,"projectName"),arg(p,"branch"),arg(p,"remote"),
-                arg(p,"commitSha"),arg(p,"expectedRemote"),UUID.fromString(arg(p,"planId"))).toJson();
+            return VerifiedPublication.publish(JsonUtils.extractStringArgument(params, "repoId"),
+                JsonUtils.extractStringArgument(params, "projectName"), JsonUtils.extractStringArgument(params, "branch"),
+                JsonUtils.extractStringArgument(params, "remote"), JsonUtils.extractStringArgument(params, "commitSha"),
+                JsonUtils.extractStringArgument(params, "expectedRemote"),
+                UUID.fromString(JsonUtils.extractStringArgument(params, "planId"))).toJson();
         }
         catch (IOException e) { return ToolResult.error(e.getMessage()).toJson(); }
         catch (RuntimeException | LinkageError e) { return ToolResult.error("Invalid or unavailable publication.").toJson(); }
     }
-    private static String arg(Map<String,String> p,String k) { return JsonUtils.extractStringArgument(p,k); }
 }

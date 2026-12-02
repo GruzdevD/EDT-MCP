@@ -51,6 +51,7 @@ public final class ResolveProjectReviewTool implements IMcpTool
             .objectProperty("range", "Base to final endpoints.")
             .objectArrayProperty("buildDeltas", "Chronological build parent and commit pairs.")
             .objectArrayProperty("phases", "Reachable matching phases in child-before-parent order.")
+            .objectArrayProperty("designRelations", "Design commit and parents, first build and ancestry relation.")
             .stringProperty("repoId", "Repository alias.").stringProperty("projectName", "EDT project.")
             .stringProperty("branch", "Observed branch.").stringProperty("changeId", "Selected change.").build();
     }

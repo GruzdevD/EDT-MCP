@@ -119,10 +119,23 @@ public final class ReviewEvidence
     }
 
     public record Request(String repoId,String projectName,String branch,String changeId,String cycle,String view,
-        UUID jobId,String group,String digest,String targetSha,Map<String,String> documentRevisions,String cursor) { }
+        UUID jobId,String group,String digest,String targetSha,Map<String,String> documentRevisions,String cursor,
+        Map<String,String> historyCursors)
+    {
+        public Request(String repoId, String projectName, String branch, String changeId, String cycle, String view,
+            UUID jobId, String group, String digest, String targetSha, Map<String, String> documentRevisions, String cursor)
+        {
+            this(repoId, projectName, branch, changeId, cycle, view, jobId, group, digest, targetSha,
+                documentRevisions, cursor, Map.of());
+        }
+    }
 
     public static ToolResult inspect(Request r) throws IOException
     {
+        if (!r.historyCursors().isEmpty() && (!"compare".equals(r.view()) || r.targetSha() == null))
+        {
+            throw new IOException("historyCursors require a comparison to targetSha.");
+        }
         var cycle = new Cycle(r.repoId(),r.projectName(),r.branch(),r.changeId(),r.cycle(),List.of(),Map.of());
         var client = authorize(cycle);
         if ("receipts".equals(r.view()))
@@ -135,7 +148,8 @@ public final class ReviewEvidence
         if (!ChangeArtifacts.validId(r.cycle())) { throw SnapshotSourcePolicy.denied(); }
         var store = store();
         String binding = GsonProvider.toJson(Arrays.asList(r.repoId(),r.projectName(),r.branch(),r.changeId(),r.cycle(),r.view(),
-            r.jobId(),r.group(),r.digest(),r.targetSha(),r.documentRevisions() == null ? null : new TreeMap<>(r.documentRevisions())));
+            r.jobId(),r.group(),r.digest(),r.targetSha(),r.documentRevisions() == null ? null : new TreeMap<>(r.documentRevisions()),
+            new TreeMap<>(r.historyCursors())));
         int start = r.cursor() == null || "list".equals(r.view()) ? 0 : CURSORS.decode(r.cursor(),binding);
         if ("list".equals(r.view()))
         {
@@ -178,13 +192,20 @@ public final class ReviewEvidence
 
     static List<BuildReview.Dependency> comparisonInputs(ProjectSnapshotService.BuildIdentity source, String targetSha)
     {
+        return comparisonInputs(source, targetSha, Map.of());
+    }
+
+    private static List<BuildReview.Dependency> comparisonInputs(ProjectSnapshotService.BuildIdentity source,
+        String targetSha, Map<String, String> cursors)
+    {
         var pins = new ArrayList<BuildReview.Dependency>();
         for (var input : source.inputs())
         {
             // The first input is the base. Other commit-source dependencies have explicit pins,
             // even when their repository, branch and SHA happen to match the base.
             String revision = pins.isEmpty() || "candidate".equals(input.revision()) ? targetSha : input.revision();
-            pins.add(new BuildReview.Dependency(input.repoId(), input.projectName(), input.branch(), revision));
+            pins.add(new BuildReview.Dependency(input.repoId(), input.projectName(), input.branch(), revision,
+                cursors.get(input.projectName())));
         }
         return pins;
     }
@@ -197,11 +218,12 @@ public final class ReviewEvidence
         var target = new ReviewMaterials();
         if ("documents".equals(r.group()))
         {
-            target.documents(job.cycle(),r.documentRevisions()==null ? r.targetSha() : null,r.documentRevisions());
+            target.documents(job.cycle(), r.documentRevisions() == null ? r.targetSha() : null, r.documentRevisions(),
+                r.historyCursors().get(job.cycle().projectName()));
         }
         else
         {
-            var pins = comparisonInputs(job.source(), r.targetSha());
+            var pins = comparisonInputs(job.source(), r.targetSha(), r.historyCursors());
             var current = GitBuildInputs.committedForRead(pins.get(0),pins.subList(1,pins.size()));
             target.sources(current.snapshot(),job.cycle().testProjects());
         }
@@ -212,7 +234,7 @@ public final class ReviewEvidence
             return content(target.payload.get(r.digest()),r.digest(),start,binding)
                 .put("group",r.group()).put("targetSha",r.targetSha()).put("documentRevisions",r.documentRevisions());
         }
-        record Pair(String projectName,String path,String before,String after) { }
+        record Pair(String projectName,String path,boolean beforePresent,boolean afterPresent,String before,String after) { }
         var left = new TreeMap<String,File>();
         var right = new TreeMap<String,File>();
         for (var f : job.files()) { if (f.group().equals(r.group())) { left.put(f.projectName()+"/"+f.path(),f); } }
@@ -226,7 +248,8 @@ public final class ReviewEvidence
             if (a == null || b == null || !a.digest().equals(b.digest()))
             {
                 var path = b==null ? a : b;
-                rows.add(new Pair(path.projectName(),path.path(),a==null ? null : a.digest(),b==null ? null : b.digest()));
+                rows.add(new Pair(path.projectName(), path.path(), a != null, b != null,
+                    a == null ? null : a.digest(), b == null ? null : b.digest()));
             }
         }
         return page(rows,start,binding).put("targetSha",r.targetSha()).put("documentRevisions",r.documentRevisions())

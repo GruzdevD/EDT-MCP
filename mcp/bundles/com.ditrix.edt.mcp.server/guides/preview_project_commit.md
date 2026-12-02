@@ -26,3 +26,13 @@ Add buildReview with repoId, changeId and projectName for a build preview. Inclu
 Preview applies the selected source and document revisions to the parent tree. candidateInputsId identifies the retained inputs until expiresAt. inputs records each project, its tree, revision and fingerprint. manifestId binds their order and all source and descriptor bytes. Use inspect_project_version with planId, treeId and projectName to page through the actual build files. Verify again after changing a selected file, document or HEAD.
 
 The base project can identify the build even when only a captured extension has selected source changes.
+
+## Step 5 manual review
+
+For manual remote verification, set `buildReview.profile` to `step5` and pass the `repositoryGateId` from the exact capture taken after staging. Complete the repository inspection and append the review result before requesting the final plan. Both repository grants and the change's read grant must still apply.
+
+`buildReview.decisionInputs` lists the revisions used for the decision. Supply `proposal`, `design`, `tasks`, `iterationLog`, `designReview`, every `delta` in the current change, `metadataReview`, `buildReview`, and the other reports used for the decision. Each revision entry has `kind`, an `itemId` for a delta or another indexed kind, and the working-tree `revision` from `read_change_artifact`. `buildReview.artifacts` separately selects documents to commit.
+
+Record a permitted absence by supplying the `kind`, `absentReason` and verbatim `journalEvidence`. Use `noTopLevelMetadata` for the canonical skipped design review and supply the recorded human agreement as `consentEvidence`. Use `metadataNotApplicable` for an inapplicable metadata report or plan, and `preExternalReview` for an absent build report before the external review. The harness establishes which branch applies and which decision is authorized.
+
+Run YAxUnit with the final plan's `candidateInputsId`. After a successful match, confirm that `planId`. Changes to the repository gate or a decision document invalidate confirmation. Capture, review and test again when the plan becomes stale.

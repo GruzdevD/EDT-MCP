@@ -26,9 +26,23 @@ public final class HarnessBootstrap
 
     public static ToolResult run(String alias,String project,String branch,String operation,String remote) throws IOException
     {
+        return run(alias, project, branch, operation, remote, null, null);
+    }
+
+    public static ToolResult run(String alias, String project, String branch, String operation, String remote,
+        String ticket, String ownerKey) throws IOException
+    {
         return ProjectReviewHistory.withRepository(alias,project,branch,(repo,scope) -> {
             if (!branch.equals(repo.getFullBranch())) { throw SnapshotSourcePolicy.denied(); }
             var grant = scope.grant().review();
+            if ("preflight".equals(operation) && remote == null)
+            {
+                return WorktreeAdmission.preflight(repo, alias, ticket, ownerKey);
+            }
+            if (ownerKey != null || ticket != null && !"ignore".equals(operation))
+            {
+                throw SnapshotSourcePolicy.denied();
+            }
             if ("compare".equals(operation))
             {
                 if (remote == null) { throw SnapshotSourcePolicy.denied(); }
@@ -41,7 +55,14 @@ public final class HarnessBootstrap
             String executable = System.getProperty("edt.mcp.git.executable");
             if (executable == null || !Path.of(executable).isAbsolute() || !Files.isRegularFile(Path.of(executable)))
             { return ToolResult.success().put("status","git_unavailable"); }
-            return ignore(repo,Path.of(executable));
+            try
+            {
+                return WorktreeAdmission.run(repo, ticket, () -> ignore(repo, Path.of(executable)));
+            }
+            catch (WorktreeAdmission.Conflict conflict)
+            {
+                return ToolResult.success().put("status", conflict.status());
+            }
         });
     }
 

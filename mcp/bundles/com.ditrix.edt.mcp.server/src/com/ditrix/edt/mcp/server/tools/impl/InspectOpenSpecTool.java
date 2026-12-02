@@ -28,17 +28,19 @@ public final class InspectOpenSpecTool implements IMcpTool
             .integerProperty("exitCode","CLI result.").stringProperty("base64","Exact file bytes.")
             .stringProperty("nextCursor","Continuation.").build();
     }
-    @Override public String execute(Map<String,String> p)
+    @Override public String execute(Map<String,String> params)
     {
-        String missing = JsonUtils.requireArguments(p,"repoId","projectName","branch","view");
+        String missing = JsonUtils.requireArguments(params,"repoId","projectName","branch","view");
         if (missing != null) { return missing; }
         try
         {
-            return OpenSpecContext.inspect(new OpenSpecContext.Query(arg(p,"repoId"),arg(p,"projectName"),arg(p,"branch"),
-                arg(p,"view"),arg(p,"changeId"),arg(p,"path"),arg(p,"artifact"),arg(p,"cursor"))).toJson();
+            return OpenSpecContext.inspect(new OpenSpecContext.Query(JsonUtils.extractStringArgument(params, "repoId"),
+                JsonUtils.extractStringArgument(params, "projectName"), JsonUtils.extractStringArgument(params, "branch"),
+                JsonUtils.extractStringArgument(params, "view"), JsonUtils.extractStringArgument(params, "changeId"),
+                JsonUtils.extractStringArgument(params, "path"), JsonUtils.extractStringArgument(params, "artifact"),
+                JsonUtils.extractStringArgument(params, "cursor"))).toJson();
         }
         catch (IOException e) { return ToolResult.error(e.getMessage()).toJson(); }
         catch (RuntimeException | LinkageError e) { return ToolResult.error("OpenSpec context unavailable.").toJson(); }
     }
-    private static String arg(Map<String,String> p,String k) { return JsonUtils.extractStringArgument(p,k); }
 }

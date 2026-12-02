@@ -159,7 +159,7 @@ public final class OpenSpecContext
         }
     }
 
-    record Output(int code,String text) { }
+    record Output(int code,String text,String diagnostics) { }
     static final class Workspace implements AutoCloseable
     {
         final Path root;
@@ -172,8 +172,10 @@ public final class OpenSpecContext
             {
                 Path spec = Files.createDirectories(project.resolve("openspec"));
                 Files.createDirectories(spec.resolve("changes"));
+                var names = new java.util.HashMap<String,String>();
                 for (var e : inputs.entrySet())
                 {
+                    checkWorkspaceName(e.getKey(),names);
                     Path dest = spec.resolve(e.getKey()).normalize();
                     if (!dest.startsWith(spec)) { throw SnapshotSourcePolicy.denied(); }
                     checkConfiguration(e.getKey(),e.getValue());
@@ -184,6 +186,21 @@ public final class OpenSpecContext
             catch (IOException | RuntimeException failure) { close(); throw failure; }
         }
 
+        private static void checkWorkspaceName(String path, Map<String,String> names) throws IOException
+        {
+            StringBuilder prefix = new StringBuilder();
+            for (String part : path.split("/",-1))
+            {
+                if (!ProjectSourceManifest.safeBuildComponent(part) || ".git".equalsIgnoreCase(part))
+                { throw SnapshotSourcePolicy.denied(); }
+                if (!prefix.isEmpty()) { prefix.append('/'); }
+                String original = prefix.append(part).toString();
+                String prior = names.putIfAbsent(original.toLowerCase(java.util.Locale.ROOT),original);
+                if (prior != null && !prior.equals(original))
+                { throw new IOException("OpenSpec inputs contain ambiguous Windows paths."); }
+            }
+        }
+
         Output run(List<String> command) throws IOException
         {
             String configured = System.getProperty("edt.mcp.openspec.executable");
@@ -192,7 +209,7 @@ public final class OpenSpecContext
             var args = new ArrayList<String>();
             args.add(configured);
             args.addAll(command);
-            var child = new ProcessBuilder(args).directory(project.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
+            var child = new ProcessBuilder(args).directory(project.toFile());
             var env = child.environment();
             String system = env.get("SystemRoot");
             env.clear();
@@ -204,23 +221,42 @@ public final class OpenSpecContext
             try
             {
                 process.getOutputStream().close();
-                var reader = new FutureTask<byte[]>(() -> {
-                    try (var stdout = process.getInputStream()) { return stdout.readNBytes(FILE_LIMIT + 1); }
-                });
-                var thread = new Thread(reader,"OpenSpec output");
-                thread.setDaemon(true);
-                thread.start();
-                byte[] bytes = reader.get(30,TimeUnit.SECONDS);
-                if (bytes.length > FILE_LIMIT || !process.waitFor(5,TimeUnit.SECONDS))
+                var stdout = read(process.getInputStream(),"OpenSpec output");
+                var stderr = read(process.getErrorStream(),"OpenSpec diagnostics");
+                byte[] bytes = stdout.get(30,TimeUnit.SECONDS);
+                byte[] problems = stderr.get(5,TimeUnit.SECONDS);
+                if (bytes.length > FILE_LIMIT || problems.length > FILE_LIMIT || !process.waitFor(5,TimeUnit.SECONDS))
                 { throw new IOException("OpenSpec output unavailable."); }
-                String text = new String(bytes,StandardCharsets.UTF_8)
-                    .replace(project.toString().replace("\\","\\\\"),".").replace(project.toString().replace('\\','/'),".");
-                return new Output(process.exitValue(),text);
+                return new Output(process.exitValue(),normalize(bytes),normalize(problems));
             }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("OpenSpec interrupted."); }
             catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e)
             { throw new IOException("OpenSpec execution unavailable."); }
             finally { process.destroyForcibly(); }
+        }
+
+        private static FutureTask<byte[]> read(java.io.InputStream stream,String name)
+        {
+            var reader = new FutureTask<byte[]>(() -> {
+                try (stream) { return stream.readNBytes(FILE_LIMIT + 1); }
+            });
+            var thread = new Thread(reader,name);
+            thread.setDaemon(true);
+            thread.start();
+            return reader;
+        }
+
+        private String normalize(byte[] bytes)
+        {
+            String text = new String(bytes,StandardCharsets.UTF_8);
+            return removePath(removePath(text,project),root);
+        }
+
+        private static String removePath(String text,Path path)
+        {
+            String original = path.toString();
+            return text.replace(original.replace("\\","\\\\"),".")
+                .replace(original.replace('\\','/'),".").replace(original,".");
         }
 
         @Override public void close() throws IOException

@@ -35,6 +35,8 @@ import com.ditrix.edt.mcp.server.tools.impl.PrepareHarnessWorktreeTool;
 import com.ditrix.edt.mcp.server.tools.impl.InspectOpenSpecTool;
 import com.ditrix.edt.mcp.server.tools.impl.ManageHarnessRunTool;
 import com.ditrix.edt.mcp.server.tools.impl.ManageOpenSpecChangeTool;
+import com.ditrix.edt.mcp.server.tools.impl.ManageOpenSpecIntentTool;
+import com.ditrix.edt.mcp.server.tools.impl.ManageProjectCacheTool;
 import com.ditrix.edt.mcp.server.tools.impl.ReadChangeArtifactTool;
 import com.ditrix.edt.mcp.server.tools.impl.StageVerifiedEntriesTool;
 import com.ditrix.edt.mcp.server.tools.impl.ResolveProjectReviewTool;
@@ -269,6 +271,7 @@ public class McpProtocolHandler
             || InspectOpenSpecTool.NAME.equals(name)
             || ManageHarnessRunTool.NAME.equals(name)
             || ManageOpenSpecChangeTool.NAME.equals(name)
+            || ManageOpenSpecIntentTool.NAME.equals(name) || ManageProjectCacheTool.NAME.equals(name)
             || ReadChangeArtifactTool.NAME.equals(name)
             || StageVerifiedEntriesTool.NAME.equals(name)
             || ResolveProjectReviewTool.NAME.equals(name)

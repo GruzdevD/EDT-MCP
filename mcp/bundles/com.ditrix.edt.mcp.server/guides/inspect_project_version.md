@@ -28,3 +28,29 @@ For a committed tree, review.repositoryInventory=true grants repository-wide cha
 The independent review.repositoryContent=true grant permits reading regular file bytes anywhere in reachable Git trees on the authorized branches. Both grants default to false. Supply the repository-relative path in fileId with view=content to read that commit, or view=diff to inspect its patch against baseSha. Check patch completeness separately and read the two file versions if needed.
 
 For a candidate, the project diff lists selected source changes against its captured parent, including deletions.
+
+For commit reads, `history_in_progress` means the server visited one portion of
+up to 4,096 unique commits. Repeat the same query with its `historyCursor`.
+Keep that value while reading subsequent data pages. The total proof limit is
+8,192 unique commits. `history_limit`, `unreachable`, `shallow_history`
+and `observed_head_changed` give distinct terminal results for that proof.
+
+## Read a Step 5 repository snapshot
+
+Use the snapshot ID from an explicit repository capture. With `repositoryInventory`, request `view=manifest` and follow every `nextCursor`. Rows identify the changed path and give separate presence, mode, size, Git blob ID and SHA-256 digest for HEAD, index and disk. Inventory pages carry version coordinates only.
+
+`trackedHeadToDisk` identifies paths in the tracked Git comparison. `untracked`
+identifies nonignored files outside the index. A staged deletion that has
+been recreated on disk still records its physical disk side for review.
+
+```json
+{"repoId":"app","projectName":"Base","snapshotId":"<id>","scope":"repository","side":"disk","view":"manifest"}
+```
+
+With `repositoryContent`, supply the Git-relative `fileId` and select `head`, `index`, or `disk`. Use the same request and cursor until complete. For an absent side the response says `present:false`. For a present side, assemble decoded pages by `byteOffset` and verify the full length and digest. An addressed `view=diff` compares HEAD to index or disk. If `patchComplete` is false, check the reason and read both sides to reconstruct the comparison. A complete inventory establishes that the names were exhausted.
+
+```json
+{"repoId":"app","projectName":"Base","snapshotId":"<id>","scope":"repository","side":"head","view":"content","fileId":"ci/analyzer.yml"}
+```
+
+With both grants, retain the capture's `repositoryGateId` through preview. Each page requires current authorization. Expired snapshots and cursors from another request are refused.

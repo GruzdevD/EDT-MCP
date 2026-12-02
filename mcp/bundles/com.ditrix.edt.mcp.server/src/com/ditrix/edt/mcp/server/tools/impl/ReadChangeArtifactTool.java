@@ -13,6 +13,7 @@ import com.ditrix.edt.mcp.server.protocol.JsonUtils;
 import com.ditrix.edt.mcp.server.protocol.ToolResult;
 import com.ditrix.edt.mcp.server.tools.IMcpTool;
 import com.ditrix.edt.mcp.server.utils.snapshot.ChangeArtifacts;
+import com.ditrix.edt.mcp.server.utils.snapshot.CommitReachability;
 
 public final class ReadChangeArtifactTool implements IMcpTool
 {
@@ -40,9 +41,10 @@ public final class ReadChangeArtifactTool implements IMcpTool
     public String getInputSchema()
     {
         return scopeSchema().enumProperty("view", "Artifact operation.", true, "list", "read")
-            .stringProperty("kind", "Registered document kind for read.")
-            .stringProperty("itemId", "Capability or evidence ID for a nested document.")
+            .stringProperty("kind", "Registered document kind, including concept, architecture, datamodel, and exploreSummary.")
+            .stringProperty("itemId", "Capability path for a delta or evidence identifier.")
             .stringProperty("revision", "Expected exact scoped revision.")
+            .stringProperty("historyCursor", "Continue proving reachability for the same change and commit.")
             .stringProperty("commitSha", "Optional reachable SHA. Defaults to the checked-out branch.").build();
     }
 
@@ -52,6 +54,10 @@ public final class ReadChangeArtifactTool implements IMcpTool
         return JsonSchemaBuilder.object().booleanProperty("success", "Whether reading succeeded.", true)
             .stringProperty("repoId", "Repository alias.").stringProperty("changeId", "Existing change.")
             .stringProperty("source", "workingTree or full SHA.").objectProperty("artifact", "Kind, ID, scoped revision, Git blob ID and digest.")
+            .stringProperty("historyCursor", "Continuation while the commit's reachability is being verified.")
+            .stringProperty("observedHead", "Ref tip used for the reachability check.")
+            .stringProperty("reason", "Incomplete historical verification reason.")
+            .booleanProperty("complete", "False during incomplete historical verification.")
             .objectArrayProperty("artifacts", "Bounded list of available revisions.").stringProperty("base64", "Exact bytes.").build();
     }
 
@@ -70,8 +76,12 @@ public final class ReadChangeArtifactTool implements IMcpTool
         {
             String kind = JsonUtils.extractStringArgument(params, "kind");
             var key = kind == null && JsonUtils.extractStringArgument(params, "itemId") == null ? null : new ChangeArtifacts.Key(kind, JsonUtils.extractStringArgument(params, "itemId"));
-            return ChangeArtifacts.read(query(params), JsonUtils.extractStringArgument(params, "view"), key, JsonUtils.extractStringArgument(params, "revision")).toJson();
+            var route = query(params);
+            var historical = new ChangeArtifacts.Query(route.repoId(), route.projectName(), route.branch(), route.changeId(),
+                route.commitSha(), JsonUtils.extractStringArgument(params, "historyCursor"));
+            return ChangeArtifacts.read(historical, JsonUtils.extractStringArgument(params, "view"), key, JsonUtils.extractStringArgument(params, "revision")).toJson();
         }
+        catch (CommitReachability.Pending pending) { return pending.result().toJson(); }
         catch (IOException e) { return ToolResult.error(e.getMessage()).toJson(); }
         catch (RuntimeException | LinkageError e) { return ToolResult.error("Change artifact unavailable.").toJson(); }
     }

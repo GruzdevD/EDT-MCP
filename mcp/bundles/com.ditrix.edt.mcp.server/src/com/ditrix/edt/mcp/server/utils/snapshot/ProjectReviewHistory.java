@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -36,6 +37,7 @@ public final class ProjectReviewHistory
 
     record Phase(String sha, String treeId, List<String> parents, String phase) { }
     record Range(String fromSha, String toSha) { }
+    record DesignRelation(String designSha, List<String> designParents, String firstBuildSha, String relation) { }
 
     public static ToolResult resolve(String repoId, String project, String branch, String change, String expected)
         throws IOException
@@ -61,7 +63,8 @@ public final class ProjectReviewHistory
         Access access = SnapshotSourcePolicy.require(project, List.of());
         ReviewScope grant = requireScope(access, repoId, branch);
         Path root = Path.of(grant.workTree());
-        T result;
+        T result = null;
+        CommitReachability.Pending pending = null;
         try
         {
             result = ProjectSourceManifest.readRepository(access.tree(), root,
@@ -70,6 +73,14 @@ public final class ProjectReviewHistory
         catch (ChangeArtifactWriter.Conflict e)
         {
             throw e;
+        }
+        catch (WorktreeAdmission.Conflict e)
+        {
+            throw e;
+        }
+        catch (CommitReachability.Pending e)
+        {
+            pending = e;
         }
         catch (IOException | RuntimeException e)
         {
@@ -81,6 +92,10 @@ public final class ProjectReviewHistory
         if (!grant.equals(requireScope(current, repoId, branch)))
         {
             throw SnapshotSourcePolicy.denied();
+        }
+        if (pending != null)
+        {
+            throw pending;
         }
         return result;
     }
@@ -150,6 +165,7 @@ public final class ProjectReviewHistory
         final String phase;
         int nextParent;
         int latestBuild = -1;
+        final BitSet designAncestors = new BitSet();
 
         Frame(RevCommit commit, String phase)
         {
@@ -166,6 +182,8 @@ public final class ProjectReviewHistory
         final Pattern build;
         final ArrayDeque<Frame> pending = new ArrayDeque<>();
         final Map<ObjectId, Integer> completed = new HashMap<>();
+        final Map<ObjectId, BitSet> designFrontier = new HashMap<>();
+        final Map<String, String> relations = new HashMap<>();
         final List<Phase> phases = new ArrayList<>();
         final List<Range> deltas = new ArrayList<>();
         String reason;
@@ -218,6 +236,14 @@ public final class ProjectReviewHistory
                             else
                             {
                                 frame.latestBuild = Math.max(frame.latestBuild, latest);
+                                if (deltas.isEmpty())
+                                {
+                                    BitSet parentDesigns = designFrontier.get(parent);
+                                    if (parentDesigns != null)
+                                    {
+                                        frame.designAncestors.or(parentDesigns);
+                                    }
+                                }
                                 frame.nextParent++;
                             }
                         }
@@ -234,6 +260,7 @@ public final class ProjectReviewHistory
                 finished = true;
                 pending.clear();
                 completed.clear();
+                designFrontier.clear();
                 Collections.reverse(phases);
             }
             if (reason != null)
@@ -251,8 +278,12 @@ public final class ProjectReviewHistory
                 return incomplete(response, "expected_final_mismatch");
             }
             String base = deltas.get(0).fromSha();
+            String firstBuild = deltas.get(0).toSha();
+            var designRelations = phases.stream().filter(phase -> "design".equals(phase.phase()))
+                .map(phase -> new DesignRelation(phase.sha(), phase.parents(), firstBuild,
+                    relations.getOrDefault(phase.sha(), "incomparable"))).toList();
             return response.put("complete", true).put("baseSha", base).put("finalSha", last)
-                .put("range", new Range(base, last)).put("buildDeltas", deltas);
+                .put("range", new Range(base, last)).put("buildDeltas", deltas).put("designRelations", designRelations);
         }
 
         void finishFrame(Frame frame)
@@ -274,9 +305,30 @@ public final class ProjectReviewHistory
                         reason = "ambiguous_build_history";
                         return;
                     }
+                    if (deltas.isEmpty())
+                    {
+                        for (int bit = frame.designAncestors.nextSetBit(0); bit >= 0;
+                            bit = frame.designAncestors.nextSetBit(bit + 1))
+                        {
+                            relations.put(phases.get(bit).sha(), "ancestor");
+                        }
+                        designFrontier.clear();
+                    }
                     frame.latestBuild = deltas.size();
                     deltas.add(new Range(commit.getParent(0).name(), commit.name()));
                 }
+                else if (deltas.isEmpty())
+                {
+                    frame.designAncestors.set(phases.size() - 1);
+                }
+                else if (frame.latestBuild >= 0)
+                {
+                    relations.put(commit.name(), "descendant");
+                }
+            }
+            if (deltas.isEmpty() && !frame.designAncestors.isEmpty())
+            {
+                designFrontier.put(commit.copy(), frame.designAncestors);
             }
             completed.put(commit.copy(), frame.latestBuild);
             pending.pop();

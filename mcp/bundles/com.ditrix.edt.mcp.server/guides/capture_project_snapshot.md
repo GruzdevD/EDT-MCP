@@ -35,3 +35,17 @@ Use the work tree's local `.git` directory. The source reader uses Windows handl
 `yaxunitReady` describes the retained disk inputs. It is independent of the live model status. Unsaved edits in EDT remain outside the capture.
 
 Capture fails if its source observations disagree or a capture limit is reached. It reads source files without saving editors or resynchronizing the project.
+
+## Repository capture for Step 5
+
+After staging, request repository coverage for the checked-out branch. Use the same snapshot with `inspect_project_snapshot` for selective commit entry IDs and `inspect_project_version` for repository review.
+
+```json
+{"projectName":"Example","scope":"repository","repoId":"app","branch":"refs/heads/review"}
+```
+
+Authorize the exact worktree and branch in the project's `review` policy. Enable `repositoryInventory` for changed names and version coordinates, `repositoryContent` for addressed bytes and patches, or both. The response includes `repositoryGateId` when both grants permit complete inspection. It identifies the same snapshot, repository, branch and parent used for the Step 5 preview.
+
+The repository capture includes changed tracked paths and nonignored untracked files. Only the root `openspec/` directory is excluded from the review scope. Review its decision documents by revision through `read_change_artifact`.
+
+The repository walk requires local NTFS with working change notifications. It limits work to 50,000 entries, directory depth 96, 30 seconds, 4 MiB per file and 64 MiB of captured bytes per repository walk. Capture fails on unstable inputs, unsupported Git normalization, or unsupported paths. The snapshot TTL and shared registry quota apply.

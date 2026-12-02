@@ -191,7 +191,7 @@ public final class Toolsets
             "capture_project_snapshot", "inspect_project_snapshot", "inspect_project_version", "inspect_change_evidence", "read_change_artifact", "resolve_project_review"); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
 
         assign(GIT,
-            "git", "preview_project_commit", "confirm_project_commit", "write_change_artifact", "coordinate_change", "publish_verified_commit", "prepare_harness_worktree", "inspect_openspec", "manage_harness_run", "manage_openspec_change", "stage_verified_entries"); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
+            "git", "preview_project_commit", "confirm_project_commit", "write_change_artifact", "coordinate_change", "publish_verified_commit", "prepare_harness_worktree", "inspect_openspec", "manage_harness_run", "manage_openspec_change", "stage_verified_entries", "manage_project_cache", "manage_openspec_intent"); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
     }
 
     private Toolsets()

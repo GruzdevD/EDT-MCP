@@ -9,3 +9,35 @@ Use read_change_artifact to obtain the current revision for put. Concurrent chan
 Writes require local transactional NTFS support and exclusive access to the target. On conflict, read the file before deciding whether to retry. The operation updates the working tree independently of Git staging.
 
 Use designVisual for design-visual.md and exploreSummary for explore-summary.md. Both accept create and put under the write grant.
+
+For a manual build journal, use `operation=appendMarkdown` and `kind=iterationLog`.
+Encode the exact UTF-8 fragment in `base64`, including any required line breaks.
+Supply the current document revision and a canonical `operationId` UUID.
+The server stores the receipt with the append in a single transaction. On a
+lost response, retry with the same UUID, original revision and payload. The
+receipt reports the original resulting revision and SHA-256 digest after later
+appends as well. The complete journal remains subject to the 256 KiB document
+limit.
+
+Use `operation=storeManualEvidence` for temporary material in a manual build.
+Pass `kind=raw`, `probe`, `checkpoint`, or `diagnostic`, the item ID, exact
+base64 bytes, the expected revision or `absent`, and an operation UUID.
+Raw, probe, and checkpoint IDs are lowercase hyphenated names. Diagnostic
+IDs are UTC timestamps in `yyyyMMdd-HHmmss` format.
+
+The change's `report` grant permits writing. For a checkpoint also supply the
+active change coordination `generation`, `coordinateRevision`, and
+`ownerKey` under the `coordinate` grant. A retry preserves the original
+receipt. The destination must be untracked and effectively ignored. The
+server uses its configured trusted Git executable to check the ignore rule.
+
+Raw, probes, and checkpoints use `openspec/.autopilot/evidence/<change>/`.
+Diagnostics use `openspec/.autopilot/edt-errors/`, with two snapshots retained
+per change. The limits are 256 KiB for one file, 128 materials and 16 MiB per
+change. Reading expires after seven days.
+For the first research artifact in a managed scaffold, create `exploreSummary`
+with expected revision `absent` and the change's `write` grant. After losing the
+write response, read the artifact and compare its digest with the bytes originally
+submitted. Use `concept`, `architecture`, and `datamodel` for explicitly selected
+design material. Nested deltas use capability paths such as `accounting/registers`
+as the `itemId`.

@@ -25,10 +25,29 @@ import com.google.gson.JsonParser;
 
 /** Explicit inputs of a build preview; persisted coordinates contain neither credentials nor file bytes. */
 public record BuildReview(String repoId, String changeId, String projectName, List<Artifact> artifacts,
-    List<Dependency> dependencies)
+    List<Dependency> dependencies, String profile, String repositoryGateId, List<DecisionInput> decisionInputs)
 {
     public record Artifact(String kind, String itemId, String revision) { }
-    public record Dependency(String repoId, String projectName, String branch, String commitSha) { }
+    public record Dependency(String repoId, String projectName, String branch, String commitSha, String historyCursor)
+    {
+        public Dependency(String repoId, String projectName, String branch, String commitSha)
+        {
+            this(repoId, projectName, branch, commitSha, null);
+        }
+    }
+    public record DecisionInput(String kind, String itemId, String revision, String absentReason,
+        String journalEvidence, String consentEvidence) { }
+
+    public BuildReview(String repoId, String changeId, String projectName, List<Artifact> artifacts,
+        List<Dependency> dependencies)
+    {
+        this(repoId, changeId, projectName, artifacts, dependencies, null, null, null);
+    }
+
+    boolean step5()
+    {
+        return RepositoryWorkTreeSnapshot.PROFILE.equals(profile);
+    }
 
     public static BuildReview parse(String json) throws IOException
     {
@@ -58,16 +77,49 @@ public record BuildReview(String repoId, String changeId, String projectName, Li
                 throw new IOException("Pin each distinct additional project to its repository, branch and full SHA.");
             }
         }
-        return new BuildReview(spec.repoId, spec.changeId, spec.projectName, docs, deps);
+        if (spec.profile != null && !spec.step5() || !spec.step5() && (spec.repositoryGateId != null || spec.decisionInputs != null))
+        {
+            throw new IOException("Repository gate and decision inputs require buildReview.profile=step5.");
+        }
+        var decision = spec.decisionInputs == null ? null : List.copyOf(spec.decisionInputs);
+        if (decision != null && decision.size() > ChangeArtifacts.MAX_ITEMS)
+        {
+            throw new IOException("Too many Step 5 decision inputs.");
+        }
+        return new BuildReview(spec.repoId, spec.changeId, spec.projectName, docs, deps,
+            spec.profile, spec.repositoryGateId, decision);
     }
 
     void require(List<Grant> grants, String branch, java.nio.file.Path workTree) throws IOException
     {
-        var grant = grants.stream().filter(g -> projectName.equals(g.name())).findFirst().orElseThrow(SnapshotSourcePolicy::denied);
-        if (grant.review() == null) { throw SnapshotSourcePolicy.denied(); }
-        grant.review().require(repoId, workTree, branch);
-        ChangeArtifacts.require(grant.review(), branch, changeId, "read");
-        if (!artifacts.isEmpty()) { ChangeArtifacts.require(grant.review(), branch, changeId, "include"); }
+        var review = reviewScope(grants);
+        review.require(repoId, workTree, branch);
+        ChangeArtifacts.require(review, branch, changeId, "read");
+        if (!artifacts.isEmpty()) { ChangeArtifacts.require(review, branch, changeId, "include"); }
+        if (step5() && !(review.repositoryInventory() && review.repositoryContent()))
+        {
+            throw SnapshotSourcePolicy.denied();
+        }
+    }
+
+    ReviewScope reviewScope(List<Grant> grants) throws IOException
+    {
+        return grants.stream().filter(g -> projectName.equals(g.name())).map(Grant::review)
+            .filter(java.util.Objects::nonNull).findFirst().orElseThrow(SnapshotSourcePolicy::denied);
+    }
+
+    void requireGate(UUID snapshotId, RepositoryWorkTreeSnapshot.Manifest manifest, Selection selection) throws IOException
+    {
+        if (!step5())
+        {
+            return;
+        }
+        if (manifest == null || !repoId.equals(manifest.repoId()) || !manifest.workTree().equals(selection.workTree())
+            || !manifest.ref().equals(selection.branch()) || !manifest.parentSha().equals(selection.parent().name())
+            || !RepositorySnapshotReader.gateId(snapshotId, manifest).equals(repositoryGateId))
+        {
+            throw new IOException("Step 5 requires the full repository gate from this snapshot, repository, branch and parent.");
+        }
     }
 
     Selection attach(Selection selection, Repository repo, WindowsSourceTree windows, UUID snapshotId,

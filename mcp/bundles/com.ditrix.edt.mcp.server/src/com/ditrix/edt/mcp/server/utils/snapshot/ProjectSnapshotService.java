@@ -60,6 +60,12 @@ public final class ProjectSnapshotService
 
     public static ToolResult capture(String name, List<String> extensions, boolean forYaxunit) throws IOException
     {
+        return capture(name, extensions, forYaxunit, null, null);
+    }
+
+    public static ToolResult capture(String name, List<String> extensions, boolean forYaxunit,
+        String repoId, String ref) throws IOException
+    {
         long generation = GENERATION.get();
         Access access = SnapshotSourcePolicy.require(name, extensions);
         if (forYaxunit && access.projects().stream().anyMatch(project -> !project.grant().yaxunit()))
@@ -72,7 +78,30 @@ public final class ProjectSnapshotService
         }
         try
         {
-            Snapshot snapshot = ProjectSnapshotCapture.capture(name, extensions, access, forYaxunit);
+            Snapshot snapshot;
+            if (repoId == null && ref == null)
+            {
+                snapshot = ProjectSnapshotCapture.capture(name, extensions, access, forYaxunit);
+            }
+            else
+            {
+                ReviewScope review = requireRepositoryScope(access, repoId, ref);
+                snapshot = RepositoryWorkTreeSnapshot.capture(access.tree(), review, ref, manifest -> {
+                    Snapshot sources = ProjectSnapshotCapture.capture(name, extensions, access, forYaxunit);
+                    Project project = sources.projects().get(0);
+                    review.require(repoId, project.workTree(), project.branch());
+                    if (!manifest.parentSha().equals(project.head()))
+                    {
+                        throw new IOException("Repository HEAD changed during snapshot capture.");
+                    }
+                    return new Snapshot(sources.projects(), sources.sourceFingerprints(), sources.modelStatus(), manifest);
+                });
+                Access current = requireCurrentAccess(grants(access), access.client(), forYaxunit);
+                if (!review.equals(requireRepositoryScope(current, repoId, ref)))
+                {
+                    throw SnapshotSourcePolicy.denied();
+                }
+            }
             List<Grant> scope = access.projects().stream().map(ScopedProject::grant).toList();
             Retained retained = retain(generation, access.client(), scope, snapshot);
             return describe(retained);
@@ -81,6 +110,19 @@ public final class ProjectSnapshotService
         {
             CAPTURES.release();
         }
+    }
+
+    private static ReviewScope requireRepositoryScope(Access access, String repoId, String ref) throws IOException
+    {
+        ScopedProject project = access.projects().get(0);
+        ReviewScope review = project.grant().review();
+        if (review == null || ref == null || !review.repoId().equals(repoId) || !review.branches().contains(ref)
+            || !(review.repositoryInventory() || review.repositoryContent())
+            || !project.location().startsWith(Path.of(review.workTree())))
+        {
+            throw SnapshotSourcePolicy.denied();
+        }
+        return review;
     }
 
     public static ToolResult inspect(UUID id, String view, UUID entryId, UUID compareTo, String cursor, int limit)
@@ -179,6 +221,14 @@ public final class ProjectSnapshotService
         try (var lease = REGISTRY.acquire(client, query.snapshotId()))
         {
             Retained retained = lease.retained();
+            if ("repository".equals(query.scope()) && retained.snapshot().repository() != null)
+            {
+                var manifest = retained.snapshot().repository();
+                ReviewScope scope = requireRepositoryRead(retained, client, query, manifest);
+                ToolResult result = RepositorySnapshotReader.read(PAGES, query, manifest, scope);
+                requireRepositoryRead(retained, client, query, manifest);
+                return result.put("expiresAt", retained.expiresAt().toString());
+            }
             Project project = retained.snapshot().projects().stream()
                 .filter(item -> item.name().equals(query.projectName())).findFirst()
                 .orElseThrow(SnapshotSourcePolicy::denied);
@@ -187,6 +237,27 @@ public final class ProjectSnapshotService
             requireVersionAccess(retained, client, query.repoId(), project);
             return result.put("expiresAt", retained.expiresAt().toString());
         }
+    }
+
+    private static ReviewScope requireRepositoryRead(Retained retained, AuthenticatedClient client,
+        ProjectVersionReader.Query query, RepositoryWorkTreeSnapshot.Manifest manifest) throws IOException
+    {
+        Grant original = retained.scope().get(0);
+        if (!original.name().equals(query.projectName()) || !manifest.repoId().equals(query.repoId()))
+        {
+            throw SnapshotSourcePolicy.denied();
+        }
+        Access current = requireCurrentAccess(retained.scope(), client, false);
+        ReviewScope scope = requireRepositoryScope(current, manifest.repoId(), manifest.ref());
+        ReviewScope past = original.review();
+        past.require(scope.repoId(), Path.of(scope.workTree()), manifest.ref());
+        boolean addressed = query.fileId() != null;
+        if (addressed && !(past.repositoryContent() && scope.repositoryContent())
+            || !addressed && !(past.repositoryInventory() && scope.repositoryInventory()))
+        {
+            throw SnapshotSourcePolicy.denied();
+        }
+        return scope;
     }
 
     private static void requireVersionAccess(Retained retained, AuthenticatedClient client, String repoId,
@@ -258,8 +329,21 @@ public final class ProjectSnapshotService
             Retained snapshot = lease.retained();
             Access access = requireCurrentAccess(snapshot.scope(), client, false);
             var selection = ProjectCommitPlan.select(snapshot, entryIds);
+            if (build != null)
+            {
+                build.requireGate(snapshotId, snapshot.snapshot().repository(), selection);
+                if (build.step5() && (!snapshot.scope().get(0).review().repositoryInventory()
+                    || !snapshot.scope().get(0).review().repositoryContent()))
+                {
+                    throw SnapshotSourcePolicy.denied();
+                }
+            }
             record Preview(ProjectCommitPlan.Plan plan, GitBuildInputs.Contents inputs) { }
             var preview = ProjectSourceManifest.withCommitRepository(access.tree(), selection.workTree(), (repository, release) -> {
+                if (build != null && build.step5())
+                {
+                    verifyStep5(repository, selection, access, build, snapshot.snapshot().repository());
+                }
                 var plan = ProjectCommitPolicy.preview(repository, build == null ? selection
                     : build.attach(selection, repository, access.tree(), snapshotId, grants(access), snapshot.snapshot().projects()), grants(access), message);
                 return new Preview(plan, build == null ? null : GitBuildInputs.candidate(repository, plan, access, build));
@@ -315,6 +399,10 @@ public final class ProjectSnapshotService
             var previous = journal.find(planId, owner);
             if (previous != null)
             {
+                if (previous.scope().atomicPhase() || previous.scope().archive() != null)
+                {
+                    throw SnapshotSourcePolicy.denied();
+                }
                 return repeatCommit(journal, caller, planId, previous);
             }
             Review review = authorizeCommit(planId);
@@ -339,6 +427,11 @@ public final class ProjectSnapshotService
                     {
                         throw ProjectCommitPlan.stale();
                     }
+                    var manifest = lease.retained().snapshot().repository();
+                    if (review.build() != null)
+                    {
+                        review.build().requireGate(review.snapshotId(), manifest, selection);
+                    }
                     return ProjectCommitExecution.commit(repository, plan, release,
                         () -> new ProjectCommitSources(access.tree(), plan.changes()), () -> {
                             var current = requireCommitAccess(caller, scope, review.branch());
@@ -346,6 +439,17 @@ public final class ProjectSnapshotService
                                 .filter(project -> review.selectedProjectNames().contains(project.grant().name())).toList();
                             ProjectSnapshotCapture.requireNoObservedDivergence(new Access(caller, current.tree(), selected));
                             COMMITS.require(caller, planId);
+                            if (review.build() != null && review.build().step5())
+                            {
+                                try
+                                {
+                                    verifyStep5(repository, selection, current, review.build(), manifest);
+                                }
+                                catch (IOException failure)
+                                {
+                                    throw ProjectCommitPlan.stale();
+                                }
+                            }
                         }, recorder);
                 });
                 return projectCommitResult(committed, true);
@@ -360,6 +464,27 @@ public final class ProjectSnapshotService
                 requireCommitAccess(caller, interrupted.scope(), interrupted.prepared().branch());
                 return projectCommitResult(interrupted.prepared(), interrupted.phase() == ProjectCommitJournal.Phase.COMMITTED);
             }
+        }
+    }
+
+    private static void verifyStep5(org.eclipse.jgit.lib.Repository repository, ProjectCommitPlan.Selection selection,
+        Access access, BuildReview review, RepositoryWorkTreeSnapshot.Manifest manifest) throws IOException
+    {
+        List<Grant> current = grants(access);
+        review.require(current, selection.branch(), selection.workTree());
+        var route = review.reviewScope(current);
+        try (var decisions = new BuildDecisionInputs(access.tree(), repository, selection.branch(), review))
+        {
+            RepositoryWorkTreeSnapshot.capture(access.tree(), route, selection.branch(), live -> {
+                if (!manifest.fingerprint().equals(live.fingerprint()))
+                {
+                    throw ProjectCommitPlan.stale();
+                }
+                decisions.verify();
+                review.require(grants(requireCurrentAccess(current, access.client(), false)), selection.branch(),
+                    selection.workTree());
+                return null;
+            });
         }
     }
 
@@ -616,12 +741,23 @@ public final class ProjectSnapshotService
     private static ToolResult describe(Retained retained)
     {
         Snapshot snapshot = retained.snapshot();
-        return ToolResult.success().put("snapshotId", retained.id().toString())
+        ToolResult result = ToolResult.success().put("snapshotId", retained.id().toString())
             .put("expiresAt", retained.expiresAt().toString())
             .put("modelStatus", snapshot.modelStatus().name().toLowerCase(Locale.ROOT))
             .put("verified", snapshot.verified())
             .put("yaxunitReady", snapshot.yaxunitReady())
             .put("projects", snapshot.projects().stream().map(project -> summary(project, snapshot)).toList());
+        if (snapshot.repository() != null)
+        {
+            var manifest = snapshot.repository();
+            var scope = retained.scope().get(0).review();
+            result.put("repository", RepositorySnapshotReader.describe(manifest));
+            if (scope.repositoryInventory() && scope.repositoryContent())
+            {
+                result.put("repositoryGateId", RepositorySnapshotReader.gateId(retained.id(), manifest));
+            }
+        }
+        return result;
     }
 
     private static ProjectSummary summary(Project project, Snapshot snapshot)

@@ -83,12 +83,14 @@ public final class SnapshotYaxunitRunner
         {
             throw new IOException("Expected a branch-scoped commit and pinned dependencies.");
         }
-        var base = new BuildReview.Dependency(request.repoId(),request.projectName(),request.branch(),request.commitSha());
+        var base = new BuildReview.Dependency(request.repoId(), request.projectName(), request.branch(),
+            request.commitSha(), request.historyCursor());
         var admission = ProjectSnapshotService.authorizeCommitRun(base,request.dependencies() == null ? List.of() : request.dependencies());
         return start(jobs,tool,admission,selectors,retention);
     }
 
-    private record CommitSource(String repoId,String projectName,String branch,String commitSha,List<BuildReview.Dependency> dependencies) { }
+    private record CommitSource(String repoId, String projectName, String branch, String commitSha,
+        List<BuildReview.Dependency> dependencies, String historyCursor) { }
 
     private static JobSnapshot start(BackgroundJobs jobs,String tool,BuildAdmission admission,
         Map<String,List<String>> selectors,String retention) throws IOException

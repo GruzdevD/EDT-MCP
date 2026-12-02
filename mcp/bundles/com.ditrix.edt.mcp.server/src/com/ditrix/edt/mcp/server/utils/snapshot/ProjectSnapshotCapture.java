@@ -52,8 +52,14 @@ final class ProjectSnapshotCapture
 {
     enum ModelStatus { VERIFIED, DIVERGED, UNKNOWN }
 
-    record Snapshot(List<Project> projects, Map<String, String> sourceFingerprints, ModelStatus modelStatus)
+    record Snapshot(List<Project> projects, Map<String, String> sourceFingerprints, ModelStatus modelStatus,
+        RepositoryWorkTreeSnapshot.Manifest repository)
     {
+        Snapshot(List<Project> projects, Map<String, String> sourceFingerprints, ModelStatus modelStatus)
+        {
+            this(projects, sourceFingerprints, modelStatus, null);
+        }
+
         Snapshot
         {
             projects = List.copyOf(projects);
@@ -229,7 +235,7 @@ final class ProjectSnapshotCapture
         return Map.copyOf(result);
     }
 
-    private static MessageDigest sha256()
+    static MessageDigest sha256()
     {
         try
         {

@@ -25,12 +25,17 @@ public class ProjectReviewHistoryTest
 
     private String git(String... args) throws Exception
     {
+        return gitExpecting(0, args);
+    }
+
+    private String gitExpecting(int exit, String... args) throws Exception
+    {
         var cmd = new ArrayList<>(List.of("git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
             "-c", "commit.gpgSign=false", "-c", "core.hooksPath=unused-hooks"));
         cmd.addAll(List.of(args));
         var process = new ProcessBuilder(cmd).directory(fixture.getRoot()).redirectErrorStream(true).start();
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
-        assertEquals(output, 0, process.waitFor());
+        assertEquals(output, exit, process.waitFor());
         return output;
     }
 
@@ -46,6 +51,46 @@ public class ProjectReviewHistoryTest
         {
             return JsonParser.parseString(ProjectReviewHistory.resolve(repo, "refs/heads/main", "fix-rate", null)
                 .toJson()).getAsJsonObject();
+        }
+    }
+
+    @Test
+    public void classifiesDesignAgainstFirstBuildOnBothSidesOfAMerge() throws Exception
+    {
+        git("init", "-b", "main");
+        commit("initial");
+        git("branch", "side");
+        String early = commit("design fix-rate");
+        commit("ordinary before build");
+        String first = commit("dev-build fix-rate");
+        git("switch", "side");
+        var root = fixture.getRoot().toPath();
+        Files.writeString(root.resolve("side-design.md"), "changed on the side branch");
+        git("add", "side-design.md");
+        String side = commit("design fix-rate");
+        git("switch", "main");
+        git("merge", "--no-ff", "-m", "integrate design", "side");
+        commit("ordinary after merge");
+        String late = commit("design fix-rate");
+        var review = result();
+        var expected = java.util.Map.of(early, "ancestor", side, "incomparable", late, "descendant");
+        var relations = review.getAsJsonArray("designRelations");
+        assertEquals(expected.size(), relations.size());
+        for (var item : relations)
+        {
+            var relation = item.getAsJsonObject();
+            String design = relation.get("designSha").getAsString();
+            String kind = expected.get(design);
+            assertEquals(kind, relation.get("relation").getAsString());
+            assertEquals(first, relation.get("firstBuildSha").getAsString());
+            String parent = relation.getAsJsonArray("designParents").get(0).getAsString();
+            assertEquals(git("rev-parse", design + "^"), parent);
+            gitExpecting("ancestor".equals(kind) ? 0 : 1, "merge-base", "--is-ancestor", design, first);
+            gitExpecting("descendant".equals(kind) ? 0 : 1, "merge-base", "--is-ancestor", first, design);
+            if (design.equals(side))
+            {
+                assertEquals("side-design.md", git("diff", "--name-only", parent, design));
+            }
         }
     }
 

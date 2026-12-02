@@ -26,6 +26,10 @@
           <!-- Run as plain JUnit (no Eclipse runtime needed for unit tests) -->
           <useUIHarness>false</useUIHarness>
           <useUIThread>false</useUIThread>
+          <!-- Git fixtures set their own normalization and filter rules. -->
+          <environmentVariables>
+            <GIT_CONFIG_NOSYSTEM>1</GIT_CONFIG_NOSYSTEM>
+          </environmentVariables>
           <!-- Test class patterns -->
           <includes>
             <include>**/*Test.java</include>

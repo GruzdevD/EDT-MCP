@@ -48,9 +48,9 @@ final class ProjectSourceManifest
 {
     private static final String SOURCE = SnapshotSourcePolicy.SOURCE_DIRECTORY;
     static final int MAX_DIRECTORY_ENTRIES = 50_000;
-    private static final int MAX_DEPTH = 96;
+    static final int MAX_DEPTH = 96;
     static final int MAX_FILE_BYTES = 4 * 1024 * 1024;
-    private static final int MAX_RULE_BYTES = 256 * 1024;
+    static final int MAX_RULE_BYTES = 256 * 1024;
     private static final long MAX_CONTENT_BYTES = 64L * 1024 * 1024;
 
     private ProjectSourceManifest()
@@ -174,7 +174,7 @@ final class ProjectSourceManifest
 
     static <T> T readRepository(WindowsSourceTree tree, Path root, RepositoryRead<T> action) throws IOException
     {
-        try (Directory workTree = tree.openProject(root.toString()); Directory git = workTree.child(".git");
+        try (Directory workTree = tree.openProject(root.toString()); Directory git = workTree.gitWriteDirectory();
             MetadataPins pins = new MetadataPins(git, new Budget());
             Repository repository = GitRepositoryResolver.openSnapshotWorkTree(root.toFile()))
         {
@@ -205,7 +205,7 @@ final class ProjectSourceManifest
         }
     }
 
-    private static final class MetadataPins implements AutoCloseable
+    static final class MetadataPins implements AutoCloseable
     {
         private final List<Handle> opened = new ArrayList<>();
         private PinnedFile index;
@@ -544,6 +544,26 @@ final class ProjectSourceManifest
     private static Rules globalRules(Repository repo, WindowsSourceTree local, Path root, Directory git)
         throws IOException
     {
+        Path path = globalIgnorePath(repo, root);
+        Rules rules = null;
+        if (path != null)
+        {
+            try (Directory parent = local.openDirectoryIfPresent(path.getParent().toString()))
+            {
+                if (parent != null)
+                {
+                    rules = Rules.add(null, "", parent.readIfPresent(path.getFileName().toString(), MAX_RULE_BYTES));
+                }
+            }
+        }
+        try (Directory info = git.childIfPresent("info"))
+        {
+            return info == null ? rules : Rules.add(rules, "", info.readIfPresent("exclude", MAX_RULE_BYTES));
+        }
+    }
+
+    static Path globalIgnorePath(Repository repo, Path root) throws IOException
+    {
         String excludesFile = repo.getConfig().getString("core", null, "excludesfile");
         Path path = null;
         if (excludesFile == null)
@@ -566,7 +586,6 @@ final class ProjectSourceManifest
         {
             path = root.resolve(excludesFile);
         }
-        Rules rules = null;
         if (path != null)
         {
             path = path.normalize();
@@ -574,21 +593,11 @@ final class ProjectSourceManifest
             {
                 throw WindowsSourceTree.unavailable();
             }
-            try (Directory parent = local.openDirectoryIfPresent(path.getParent().toString()))
-            {
-                if (parent != null)
-                {
-                    rules = Rules.add(null, "", parent.readIfPresent(path.getFileName().toString(), MAX_RULE_BYTES));
-                }
-            }
         }
-        try (Directory info = git.childIfPresent("info"))
-        {
-            return info == null ? rules : Rules.add(rules, "", info.readIfPresent("exclude", MAX_RULE_BYTES));
-        }
+        return path;
     }
 
-    private record Rules(Rules parent, String prefix, IgnoreNode ignore)
+    record Rules(Rules parent, String prefix, IgnoreNode ignore)
     {
         static Rules add(Rules parent, String prefix, byte[] bytes) throws IOException
         {
@@ -727,7 +736,7 @@ final class ProjectSourceManifest
         return !stem.matches("CON|CONIN\\$|CONOUT\\$|PRN|AUX|NUL|COM[1-9\u00B9\u00B2\u00B3]|LPT[1-9\u00B9\u00B2\u00B3]");
     }
 
-    private static final class Budget
+    static final class Budget
     {
         private final long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
         private long bytes;

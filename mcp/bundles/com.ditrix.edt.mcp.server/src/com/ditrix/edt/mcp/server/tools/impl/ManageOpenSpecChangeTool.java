@@ -13,13 +13,18 @@ public final class ManageOpenSpecChangeTool implements IMcpTool
     public static final String NAME = "manage_openspec_change";
     @Override public String getName() { return NAME; }
     @Override public ResponseType getResponseType() { return ResponseType.JSON; }
-    @Override public String getDescription() { return "Create an OpenSpec change or preview and confirm its design/archive commit."; }
+    @Override public String getDescription() { return "Create an OpenSpec change, prepare or confirm its design/archive commit, or recover an archive receipt."; }
     @Override public String getInputSchema()
     {
-        return ReadChangeArtifactTool.scopeSchema().enumProperty("operation","Lifecycle operation.",true,"create","preview","read","confirm","replan","relocateEvidence")
-            .enumProperty("phase","Phase for preview or confirm.","design","archive")
+        return ReadChangeArtifactTool.scopeSchema().enumProperty("operation","Lifecycle operation.",true,"create","preview","read","confirm","replan","relocateEvidence","receipt")
+            .enumProperty("phase","Phase for preview, read, confirm or archive receipt lookup.","design","archive")
+            .enumProperty("designReason","Optional approved design commit message suffix.",
+                "committee not-required","confluence page + committee required","committee approved")
             .stringProperty("path","OpenSpec path in a preview, or change-relative temporary evidence path.").integerProperty("offset","Byte offset for read.")
-            .stringProperty("digest","Expected SHA-256 for evidence relocation.").stringProperty("operationId","Stable request UUID for create; returned plan UUID for confirm.").build();
+            .stringProperty("digest","Expected SHA-256 for evidence relocation.")
+            .stringProperty("validationReceiptId","Successful strict validation receipt ID for archive confirm.")
+            .stringProperty("commitSha","Optional full commit SHA for archive receipt lookup.")
+            .stringProperty("operationId","Stable UUID for create, the returned plan UUID for read/confirm, or an exact archive receipt selector.").build();
     }
     @Override public String getOutputSchema()
     {
@@ -27,21 +32,34 @@ public final class ManageOpenSpecChangeTool implements IMcpTool
             .stringProperty("path","OpenSpec path in a preview, or change-relative temporary evidence path.").integerProperty("offset","Byte offset for read.")
             .stringProperty("digest","Expected SHA-256 for evidence relocation.").stringProperty("operationId","Create receipt.").stringProperty("planId","Phase plan UUID.")
             .stringProperty("commitSha","Resulting commit.").stringProperty("parentSha","Parent.").stringProperty("treeId","Reviewed tree.")
-            .stringProperty("message","Commit message.").stringArrayProperty("paths","Scope of phase plan.").stringProperty("path","Selected path.").stringProperty("base64","Candidate bytes.")
-            .stringProperty("blobId","Git blob ID.").integerProperty("nextOffset","Next byte offset.").booleanProperty("complete","Final page.").build();
+            .stringProperty("message","Commit message.").stringArrayProperty("paths","Scope of phase plan.").stringProperty("base64","Candidate bytes.")
+            .stringProperty("blobId","Git blob ID.").integerProperty("nextOffset","Next byte offset.").booleanProperty("complete","Final page.")
+            .objectProperty("validationReceipt","Strict checks bound to the archive plan and journal revision.")
+            .objectProperty("changeValidation","Source validation diagnostic if no candidate tree could be prepared.")
+            .stringProperty("validationReceiptId","Receipt required for repeating archive confirmation.")
+            .stringProperty("retainUntil","UTC archive receipt expiry.").objectArrayProperty("matches","Selectors for ambiguous archive lookup.").build();
     }
-    @Override public String execute(Map<String,String> p)
+    @Override public String execute(Map<String,String> params)
     {
-        String missing = JsonUtils.requireArguments(p,"repoId","projectName","branch","changeId","operation");
+        String missing = JsonUtils.requireArguments(params,"repoId","projectName","branch","changeId","operation");
         if (missing != null) { return missing; }
         try
         {
-            if ("relocateEvidence".equals(arg(p,"operation")))
-            { return com.ditrix.edt.mcp.server.utils.snapshot.OpenSpecEvidence.relocate(ReadChangeArtifactTool.query(p),arg(p,"path"),arg(p,"digest")).toJson(); }
-            return OpenSpecLifecycle.execute(ReadChangeArtifactTool.query(p),arg(p,"operation"),arg(p,"phase"),arg(p,"operationId"),arg(p,"path"),p.containsKey("offset") ? JsonUtils.extractIntArgument(p,"offset",-1) : 0).toJson();
+            var query = ReadChangeArtifactTool.query(params);
+            String operation = JsonUtils.extractStringArgument(params, "operation");
+            String path = JsonUtils.extractStringArgument(params, "path");
+            if ("relocateEvidence".equals(operation))
+            {
+                return com.ditrix.edt.mcp.server.utils.snapshot.OpenSpecEvidence.relocate(query, path,
+                    JsonUtils.extractStringArgument(params, "digest")).toJson();
+            }
+            return OpenSpecLifecycle.execute(query, operation, JsonUtils.extractStringArgument(params, "phase"),
+                JsonUtils.extractStringArgument(params, "operationId"), path,
+                params.containsKey("offset") ? JsonUtils.extractIntArgument(params, "offset", -1) : 0,
+                JsonUtils.extractStringArgument(params,"validationReceiptId"),JsonUtils.extractStringArgument(params,"commitSha"),
+                JsonUtils.extractStringArgument(params,"designReason")).toJson();
         }
         catch (IOException e) { return ToolResult.error(e.getMessage()).toJson(); }
         catch (RuntimeException | LinkageError e) { return ToolResult.error("Invalid or unavailable change lifecycle operation.").toJson(); }
     }
-    private static String arg(Map<String,String> p,String k) { return JsonUtils.extractStringArgument(p,k); }
 }

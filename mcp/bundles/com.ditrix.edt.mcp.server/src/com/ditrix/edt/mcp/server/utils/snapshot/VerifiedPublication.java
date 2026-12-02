@@ -29,22 +29,51 @@ public final class VerifiedPublication
         { throw new IOException("Expected commit SHA and observed remote SHA or absent."); }
         return ProjectReviewHistory.withRepository(repoId,project,branch,(repo,scope) -> {
             var grant = scope.grant().review();
-            String uri = destination(grant,branch,remote);
+            String uri;
+            try { uri = destination(grant,branch,remote); }
+            catch (IOException revoked) { return ToolResult.error("Publication is not authorized.").put("status","denied"); }
             var client = McpProtocolHandler.currentAuthenticatedClient();
+            ProjectCommitJournal.Receipt archive;
             try (var journal = ProjectCommitJournal.open(ReviewEvidence.state().resolve("project-commits"), Clock.systemUTC()))
             {
-                var receipt = journal.find(planId,client.journalOwnerTag(journal.ownershipSecret(),planId));
+                String owner = client.journalOwnerTag(journal.ownershipSecret(),planId);
+                archive = journal.findArchive(planId,owner);
+                var receipt = archive == null ? journal.find(planId,owner) : archive;
                 if (receipt == null || receipt.phase() != ProjectCommitJournal.Phase.COMMITTED
                     || !grant.workTree().equalsIgnoreCase(receipt.scope().workTree())
                     || !branch.equals(receipt.prepared().branch()) || !sha.equals(receipt.prepared().commit()))
                 { throw SnapshotSourcePolicy.denied(); }
+                if (archive != null)
+                {
+                    var route = archive.scope().archive();
+                    if (!repoId.equals(route.repoId()) || !project.equals(route.projectName())) { throw SnapshotSourcePolicy.denied(); }
+                    ArchiveReceipts.require(grant,branch,route.changeId());
+                    if (journal.expired(archive)) { return ArchiveReceipts.expired(); }
+                }
             }
-            return send(repo,branch,remote,uri,ObjectId.fromString(sha),
-                expected.equals("absent") ? ObjectId.zeroId() : ObjectId.fromString(expected),() -> {
-                    var current = ProjectReviewHistory.requireScope(SnapshotSourcePolicy.require(project,List.of()),repoId,branch);
-                    if (!grant.equals(current)) { throw SnapshotSourcePolicy.denied(); }
-                });
+            try
+            {
+                return send(repo,branch,remote,uri,ObjectId.fromString(sha),
+                    expected.equals("absent") ? ObjectId.zeroId() : ObjectId.fromString(expected),() -> {
+                        var current = ProjectReviewHistory.requireScope(SnapshotSourcePolicy.require(project,List.of()),repoId,branch);
+                        if (!grant.equals(current)) { throw SnapshotSourcePolicy.denied(); }
+                        if (archive != null)
+                        {
+                            ArchiveReceipts.require(current,branch,archive.scope().archive().changeId());
+                            if (Clock.systemUTC().millis() >= archive.expiresAt()) { throw new ExpiredArchive(); }
+                        }
+                    });
+            }
+            catch (ExpiredArchive expired)
+            {
+                return ArchiveReceipts.expired();
+            }
         });
+    }
+
+    private static final class ExpiredArchive extends IOException
+    {
+        private static final long serialVersionUID = 1L;
     }
 
     static String destination(ReviewScope grant, String branch, String remote) throws IOException
@@ -78,7 +107,11 @@ public final class VerifiedPublication
         {
             var ref = connection.getRef(branch);
             ObjectId observed = ref == null ? ObjectId.zeroId() : ref.getObjectId();
-            if (sha.equals(observed)) { return result.put("status","published").put("observedSha",sha.name()); }
+            if (sha.equals(observed))
+            {
+                authorize.run();
+                return result.put("status","published").put("observedSha",sha.name());
+            }
             if (!expected.equals(observed)) { return result.put("status","conflict").put("observedSha",observed.name()); }
             try (var walk = new RevWalk(repo))
             {

@@ -60,6 +60,22 @@ public class ProjectSnapshotRegistryTest
     }
 
     @Test
+    public void repositoryManifestExpiresWithItsProjectSnapshot() throws IOException
+    {
+        TestClock clock = new TestClock();
+        var registry = new ProjectSnapshotRegistry<String>(clock, new Limits(TTL, 1, 1, 2048));
+        var manifest = new RepositoryWorkTreeSnapshot.Manifest("repo", java.nio.file.Path.of("fixture"),
+            "refs/heads/main", "parent", "manifest", List.of());
+        var retained = registry.retain("alice", List.of(), new Snapshot(List.of(), Map.of(), ModelStatus.UNKNOWN, manifest));
+        try (var lease = registry.acquire("alice", retained.id()))
+        {
+            assertSame(manifest, lease.retained().snapshot().repository());
+        }
+        clock.advance(TTL);
+        assertThrows(IOException.class, () -> registry.acquire("alice", retained.id()));
+    }
+
+    @Test
     public void enforcesOwnerAndByteQuotasAndReclaimsUnleasedEntries() throws IOException
     {
         TestClock clock = new TestClock();

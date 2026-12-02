@@ -96,6 +96,8 @@ public class OpenSpecLifecycleTest
             Files.writeString(change.resolve("proposal.md"),"## Why\nImprove remote use.\n## What Changes\nAdd capabilities.\n## Impact\nEDT\n");
             Files.writeString(change.resolve("tasks.md"),"## 1. Test\n- [x] 1.1 Finish\n");
             Files.writeString(change.resolve("design.md"),"## Decisions\nUse remote.\n");
+            String logText = "Approved committee document: https://docs.example.invalid/spaces/test/pages/1\n";
+            Files.writeString(change.resolve("iteration-log.md"),logText);
             for (String cap : List.of("one","two"))
             {
                 Path dir = Files.createDirectories(change.resolve("specs").resolve(cap));
@@ -182,6 +184,12 @@ public class OpenSpecLifecycleTest
             assertEquals(committed.commit(),repo.getReflogReader(branch).getLastEntry().getNewId().name());
             assertEquals(Set.of("foreign.txt"),git.status().call().getAdded());
             for (String cap : List.of("one","two")) { assertNotNull(repo.resolve("HEAD:openspec/specs/" + cap + "/spec.md")); }
+            String archivePath = "HEAD:openspec/changes/archive/" + prepared.destination() + "/";
+            assertNull(repo.resolve(archivePath + rawName));
+            byte[] committedLog = repo.open(repo.resolve(archivePath + "iteration-log.md")).getBytes();
+            assertArrayEquals(logText.getBytes(java.nio.charset.StandardCharsets.UTF_8),committedLog);
+            assertEquals(0,prepared.validation().change().exitCode());
+            assertEquals(0,prepared.validation().specs().exitCode());
             assertTrue(OpenSpecScaffold.create(repo,review,"demo",request,"owner").toJson().contains("\"created\""));
             assertFalse(Files.exists(change));
         }

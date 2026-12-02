@@ -83,6 +83,34 @@ public class ProjectCommitExecutionTest
     }
 
     @Test
+    public void retainsAnUnselectedWriteAfterTheRepositoryBoundary() throws Exception
+    {
+        try (Git git = init())
+        {
+            Repository repo = git.getRepository();
+            Path root = repo.getWorkTree().toPath();
+            var plan = plan(repo);
+            var windows = WindowsSourceTree.load();
+            String branch = repo.getFullBranch();
+            var scope = new ReviewScope("fixture", root.toString(), Set.of(branch), Set.of(), Map.of(), Set.of(), true, true);
+            var captured = RepositoryWorkTreeSnapshot.capture(windows, scope, branch);
+            var committed = ProjectSourceManifest.withCommitRepository(windows, root, (writer, release) ->
+                ProjectCommitExecution.commit(writer, plan, release, () -> new ProjectCommitSources(windows, plan.changes()),
+                    () -> {
+                        assertEquals(captured.fingerprint(), RepositoryWorkTreeSnapshot.capture(windows, scope, branch).fingerprint());
+                        Files.writeString(root.resolve("late-ci.yml"), "created after the verified boundary\n");
+                    }, new Journal()));
+            assertEquals(plan.tree().name(), committed.tree());
+            assertEquals(committed.commit(), repo.resolve(Constants.HEAD).name());
+            assertEquals("created after the verified boundary\n", Files.readString(root.resolve("late-ci.yml")));
+            assertTrue(git.status().call().getUntracked().contains("late-ci.yml"));
+            assertEquals("other staged\n",
+                new String(repo.open(repo.readDirCache().getEntry("src/Other.bsl").getObjectId()).getBytes(),
+                    java.nio.charset.StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
     public void refusesAnEarlyRestorationAndABranchChangeWithoutUpdatingIndexOrRef() throws Exception
     {
         try (Git git = init())

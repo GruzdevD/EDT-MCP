@@ -48,8 +48,9 @@ public final class InspectProjectVersionTool implements IMcpTool
             .enumProperty("side", "Required for snapshot; commit for commitSha.", "head", "index", "disk", "commit")
             .enumProperty("scope", "Required coverage.", "projectSources", "perimeter", "repository")
             .enumProperty("view", "Read mode.", true, "manifest", "diff", "content", "literalSearch")
-            .stringProperty("fileId", "Version file handle for content; repository scope takes a Git-relative path for content or diff.")
+            .stringProperty("fileId", "Version file handle for content; repository scope takes a Git-relative path for content or diff. Omit for inventory.")
             .stringProperty("literal", "Exact UTF-8 search text, up to 512 UTF-16 units.")
+            .stringProperty("historyCursor", "Continue proving commit reachability from the same observed ref.")
             .stringProperty("cursor", "Opaque continuation for the same request.").build();
     }
 
@@ -66,9 +67,17 @@ public final class InspectProjectVersionTool implements IMcpTool
             .stringProperty("scope", "Requested scope.").stringProperty("expiresAt", "UTC retention deadline.")
             .stringProperty("nextCursor", "Continue using the same query.")
             .stringProperty("reason", "Cause of incomplete coverage.")
+            .stringProperty("observedHead", "Ref tip used to prove commit reachability.")
+            .stringProperty("historyCursor", "Repeat the same commit query with this reachability cursor.")
+            .integerProperty("historyVisited", "Unique commits visited in the reachability proof.")
+            .integerProperty("historyLimit", "Total unique commit budget.")
             .objectArrayProperty("entries", "Up to " + ProjectVersionReader.PAGE_ROWS + " files or literal hits per page; scan budget "
                 + ProjectVersionReader.SCAN_BYTES + " byte positions.")
             .stringProperty("path", "Project-relative path.").stringProperty("fileId", "Scoped file handle.")
+            .booleanProperty("present", "Whether the addressed side exists in a repository snapshot.")
+            .booleanProperty("patchComplete", "Whether the addressed repository snapshot patch is complete.")
+            .integerProperty("mode", "Git mode of the addressed repository snapshot file.")
+            .stringProperty("blobId", "Git blob ID of the addressed repository snapshot file.")
             .stringProperty("contentId", "Digest of entire file.").integerProperty("bytes", "Full size; capture maximum "
                 + ProjectVersionReader.FILE_BYTES + " bytes.").integerProperty("byteOffset", "Zero-based byte offset.")
             .stringProperty("base64", "Exact slice, up to " + ProjectVersionReader.PAGE_BYTES + " decoded bytes.").build();
@@ -108,13 +117,18 @@ public final class InspectProjectVersionTool implements IMcpTool
             {
                 return ToolResult.error("Specify a snapshot side.").toJson();
             }
+            String historyCursor = JsonUtils.extractStringArgument(params, "historyCursor");
+            if (historyCursor != null && commit == null)
+            {
+                return ToolResult.error("historyCursor requires commitSha.").toJson();
+            }
             var query = new ProjectVersionReader.Query(JsonUtils.extractStringArgument(params, "repoId"),
                 JsonUtils.extractStringArgument(params, "projectName"), baseline != null ? UUID.fromString(baseline) : plan == null ? id : UUID.fromString(plan),
                 baseline != null ? "baseline" : plan != null ? "candidate" : side == null ? "commit" : side,
                 JsonUtils.extractStringArgument(params, "scope"), JsonUtils.extractStringArgument(params, "view"),
                 JsonUtils.extractStringArgument(params, "fileId"), JsonUtils.extractStringArgument(params, "literal"),
                 JsonUtils.extractStringArgument(params, "cursor"), commit, JsonUtils.extractStringArgument(params, "baseSha"),
-                JsonUtils.extractStringArgument(params, "branch"));
+                JsonUtils.extractStringArgument(params, "branch"), historyCursor);
             return (baseline != null ? com.ditrix.edt.mcp.server.utils.snapshot.ReviewEvidence.inspectBaseline(query) : plan == null ? ProjectSnapshotService.inspectVersion(query)
                 : ProjectSnapshotService.inspectCandidate(query.snapshotId(),tree,query)).toJson();
         }

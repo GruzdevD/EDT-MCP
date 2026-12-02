@@ -39,47 +39,36 @@ final class ProjectCommitVersion
             throw new IOException("Expected a full commit SHA and authorized branch; baseSha is for diff only.");
         }
         return ProjectReviewHistory.withRepository(q.repoId(), q.projectName(), q.branch(), (repo, project) -> {
-            var ref = repo.exactRef(q.branch());
-            if (ref == null || ref.isSymbolic() || ref.getObjectId() == null)
+            String binding = GsonProvider.toJson(List.of(project.grant().location(),
+                project.grant().extensions().stream().sorted().toList(), project.grant().review()));
+            String historyBinding = GsonProvider.toJson(java.util.Arrays.asList("version", q.repoId(), q.projectName(),
+                q.scope(), q.view(), q.fileId(), q.literal(), binding));
+            var proof = CommitReachability.prove(repo, q.branch(), q.baseSha() == null ? List.of(q.commitSha())
+                : List.of(q.commitSha(), q.baseSha()), historyBinding, q.historyCursor());
+            if (!proof.found())
             {
-                return incomplete(q, "branch_unavailable");
+                return proof.describe(incomplete(q, proof.status()));
             }
             try (var walk = new RevWalk(repo))
             {
-                walk.markStart(walk.parseCommit(ref.getObjectId()));
-                RevCommit target = null;
-                RevCommit base = null;
-                int count = 0;
-                for (var c : walk)
-                {
-                    if (++count > ProjectReviewHistory.MAX_COMMITS)
-                    {
-                        return incomplete(q, "commit_limit");
-                    }
-                    if (c.name().equalsIgnoreCase(q.commitSha())) { target = c; }
-                    if (c.name().equalsIgnoreCase(q.baseSha())) { base = c; }
-                    if (target != null && (q.baseSha() == null || base != null)) { break; }
-                }
-                if (target == null || q.baseSha() != null && base == null)
-                {
-                    return incomplete(q, "unreachable");
-                }
+                RevCommit target = walk.parseCommit(ObjectId.fromString(q.commitSha()));
+                RevCommit base = q.baseSha() == null ? null : walk.parseCommit(ObjectId.fromString(q.baseSha()));
                 if ("diff".equals(q.view()) && base == null && target.getParentCount() != 0)
                 {
                     if (target.getParentCount() > 1) { return incomplete(q, "base_required"); }
                     base = walk.parseCommit(target.getParent(0));
                 }
-                String binding = GsonProvider.toJson(List.of(project.grant().location(),
-                    project.grant().extensions().stream().sorted().toList(), project.grant().review()));
+                binding += proof.observedHead();
                 if ("repository".equals(q.scope()))
                 {
-                    return RepositoryVersionReader.read(cursors, q, repo, project.grant().review(), target, base, binding);
+                    return RepositoryVersionReader.read(cursors, q, repo, project.grant().review(), target, base, binding)
+                        .put("observedHead", proof.observedHead());
                 }
                 Project captured = "perimeter".equals(q.scope()) ? readPerimeter(repo,project,q.branch(),target,base)
                     : readTrees(repo, project, q.branch(), target, base);
                 ToolResult result = ProjectVersionReader.read(cursors, q, captured, binding).put("treeId", target.getTree().name());
                 if (base != null) { result.put("baseSha", base.name()); }
-                return result;
+                return result.put("observedHead", proof.observedHead());
             }
             catch (LimitExceeded e)
             {

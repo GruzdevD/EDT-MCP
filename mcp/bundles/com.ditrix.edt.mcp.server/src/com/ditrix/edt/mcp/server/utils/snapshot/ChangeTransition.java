@@ -49,6 +49,36 @@ public final class ChangeTransition
 
     interface OwnerTag { String forId(String id) throws IOException; }
 
+    static <T> T withCheckpointOwner(WindowsSourceTree tree, Path git, String change, String generation,
+        String revision, OwnerTag tag, WindowsSourceTree.TxAction<T> action) throws IOException
+    {
+        if (!validGeneration(generation) || revision == null || !revision.matches("[0-9]{1,18}"))
+        {
+            throw SnapshotSourcePolicy.denied();
+        }
+        try (var parent = tree.openRepositoryDirectory(git, git.resolve("harness-replacement"), false, false);
+            var lock = parent.child(change + ".lock");
+            var owner = lock.pinFileIfPresent("owner.json");
+            var ledger = parent.pinFileIfPresent(receipt(change, generation)))
+        {
+            if (owner == null || ledger == null)
+            {
+                throw SnapshotSourcePolicy.denied();
+            }
+            State state = GsonProvider.fromJson(new String(ledger.read(LIMIT), StandardCharsets.UTF_8), State.class);
+            if (state == null || !"active".equals(state.status()) || !state.owner().equals(decodeOwner(owner.read(4096)))
+                || !generation.equals(state.owner().replacement_id()) || !tag.forId(generation).equals(state.clientTag()))
+            {
+                throw SnapshotSourcePolicy.denied();
+            }
+            if (!Long.toString(state.revision()).equals(revision))
+            {
+                throw new ChangeArtifactWriter.Conflict();
+            }
+            return tree.transaction(action);
+        }
+    }
+
     static ToolResult operate(WindowsSourceTree tree, Path git, String change, Request r, OwnerTag tag) throws IOException
     {
         validate(r);
@@ -148,7 +178,7 @@ public final class ChangeTransition
     }
     private static boolean validSession(String id) { return id != null && id.matches("[A-Za-z0-9_-]{1,128}"); }
     private static boolean validPurpose(String purpose) { return "initial".equals(purpose) || "replacement".equals(purpose); }
-    private static Owner decodeOwner(byte[] data)
+    static Owner decodeOwner(byte[] data)
     {
         if (data == null) { return null; }
         try
@@ -167,7 +197,7 @@ public final class ChangeTransition
         catch (RuntimeException invalid) { return null; }
     }
     private static byte[] bytes(Object value) { return GsonProvider.toJson(value).getBytes(StandardCharsets.UTF_8); }
-    private static String receipt(String change, String generation) { return change + "." + generation + ".json"; }
+    static String receipt(String change, String generation) { return change + "." + generation + ".json"; }
     private static ToolResult status(String value) { return ToolResult.success().put("status", value); }
     private static ToolResult result(State state)
     {

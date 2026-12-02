@@ -31,8 +31,16 @@ public final class ProjectVersionReader
     private ProjectVersionReader() { }
 
     public record Query(String repoId, String projectName, UUID snapshotId, String side, String scope,
-        String view, String fileId, String literal, String cursor, String commitSha, String baseSha, String branch)
+        String view, String fileId, String literal, String cursor, String commitSha, String baseSha, String branch,
+        String historyCursor)
     {
+        public Query(String repoId, String projectName, UUID snapshotId, String side, String scope,
+            String view, String fileId, String literal, String cursor, String commitSha, String baseSha, String branch)
+        {
+            this(repoId, projectName, snapshotId, side, scope, view, fileId, literal, cursor, commitSha, baseSha,
+                branch, null);
+        }
+
         public Query(String repoId, String projectName, UUID snapshotId, String side, String scope,
             String view, String fileId, String literal, String cursor)
         {

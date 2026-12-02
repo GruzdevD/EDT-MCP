@@ -43,6 +43,9 @@ public final class CaptureProjectSnapshotTool implements IMcpTool
     {
         return JsonSchemaBuilder.object().stringProperty("projectName", "Exact EDT project name enabled on the server.", true)
             .stringArrayProperty("includedProjects", "Exact names of explicitly included EDT extension projects.")
+            .enumProperty("scope", "Optional repository worktree capture for Step 5.", "repository")
+            .stringProperty("repoId", "Repository alias required for repository scope.")
+            .stringProperty("branch", "Checked-out full local ref required for repository scope.")
             .booleanProperty("forYaxunit", "Retain complete disk inputs for an isolated YAxUnit build.").build();
     }
 
@@ -55,6 +58,8 @@ public final class CaptureProjectSnapshotTool implements IMcpTool
             .enumProperty("modelStatus", "Evidence that the EDT model matches the sources.", "verified", "diverged", "unknown")
             .booleanProperty("verified", "Whether the snapshot is eligible for dependent verification.")
             .booleanProperty("yaxunitReady", "Whether the complete isolated-build inputs were retained.")
+            .objectProperty("repository", "Repository scope and untracked policy when explicitly requested.")
+            .stringProperty("repositoryGateId", "Step 5 binding available with inventory and content permissions.")
             .objectArrayProperty("projects", "Captured project names, Git revisions, and source fingerprints.").build();
     }
 
@@ -86,11 +91,25 @@ public final class CaptureProjectSnapshotTool implements IMcpTool
         }
         try
         {
+            String scope = JsonUtils.extractStringArgument(params, "scope");
+            String repoId = JsonUtils.extractStringArgument(params, "repoId");
+            String branch = JsonUtils.extractStringArgument(params, "branch");
+            if (scope == null && (repoId != null || branch != null)
+                || scope != null && (!"repository".equals(scope) || repoId == null || branch == null))
+            {
+                return ToolResult.error("Repository capture requires scope=repository, repoId and branch.").toJson();
+            }
             boolean forYaxunit = JsonUtils.extractBooleanArgument(params, "forYaxunit", false);
-            return ProjectSnapshotService.capture(project, extensions, forYaxunit).toJson();
+            return ProjectSnapshotService.capture(project, extensions, forYaxunit, repoId, branch).toJson();
         }
         catch (IOException e)
         {
+            if (e instanceof java.nio.file.FileSystemException || e.getMessage() == null
+                || e.getMessage().contains("\\") || e.getMessage().matches("(?s).*(?:[A-Za-z]:/|file:/| //).*"))
+            {
+                return ToolResult.error("Snapshot capture could not read local repository state. Check the EDT server configuration.")
+                    .toJson();
+            }
             return ToolResult.error(e.getMessage()).toJson();
         }
         catch (RuntimeException | LinkageError e)

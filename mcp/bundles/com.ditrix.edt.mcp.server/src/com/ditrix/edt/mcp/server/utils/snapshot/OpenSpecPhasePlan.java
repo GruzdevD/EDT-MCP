@@ -20,7 +20,22 @@ import com.ditrix.edt.mcp.server.utils.snapshot.SnapshotSourcePolicy.Grant;
 final class OpenSpecPhasePlan
 {
     record Preview(String repoId,String project,String branch,String change,String phase,String parent,String tree,
-        String message,String before,String after,String destination,List<String> paths,String index,long expires,String owner,boolean atomicGit,String archiveMarker,String markerOwner) { }
+        String message,String before,String after,String destination,List<String> paths,String index,long expires,String owner,
+        boolean atomicGit,String archiveMarker,String markerOwner,ArchiveValidation.Receipt validation)
+    {
+        Preview(String repoId,String project,String branch,String change,String phase,String parent,String tree,
+            String message,String before,String after,String destination,List<String> paths,String index,long expires,
+            String owner,boolean atomicGit,String archiveMarker,String markerOwner)
+        {
+            this(repoId,project,branch,change,phase,parent,tree,message,before,after,destination,paths,index,expires,
+                owner,atomicGit,archiveMarker,markerOwner,null);
+        }
+
+        boolean matchesInputs(Map<String,byte[]> inputs,boolean applied)
+        {
+            return (applied ? after : before).equals(digest(inputs));
+        }
+    }
     record Material(ProjectCommitPlan.Plan plan,String index,List<String> paths) { }
     record Archive(String destination,Map<String,byte[]> docs,Map<String,byte[]> base,Map<String,byte[]> next,Map<String,byte[]> output) { }
     private OpenSpecPhasePlan() { }
@@ -49,7 +64,8 @@ final class OpenSpecPhasePlan
         var output = new TreeMap<>(inputs);
         try (var workspace = new OpenSpecContext.Workspace(inputs))
         {
-            var receipt = workspace.run(List.of("archive",change,"--yes","--json"));
+            // The source and the selected Git output are checked separately by ArchiveValidation.
+            var receipt = workspace.run(List.of("archive",change,"--yes","--no-validate","--json"));
             Path spec = workspace.project.resolve("openspec");
             if (receipt.code() != 0 || Files.exists(spec.resolve(prefix))) { throw new IOException("OpenSpec archive validation failed."); }
             String dest;
@@ -80,8 +96,6 @@ final class OpenSpecPhasePlan
             }
             if (inputs.keySet().stream().anyMatch(p -> p.startsWith("specs/") && !specs.containsKey(p.substring(6))))
             { throw new IOException("Unexpected removal of base specification."); }
-            if (!specs.isEmpty() && workspace.run(List.of("validate","--specs","--strict","--json")).code() != 0)
-            { throw new IOException("Archived specifications failed validation."); }
             return new Archive(dest,docs,before,next,output);
         }
     }

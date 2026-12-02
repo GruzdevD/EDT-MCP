@@ -107,7 +107,7 @@ public enum ToolGroup
         "Git operations: the 'git' command tool (disabled by default), branch listing/switching" //$NON-NLS-1$
             + ", the branch-to-infobase binding, and reviewed project commits", //$NON-NLS-1$
         "git", "list_git_branches", "switch_git_branch", "create_git_branch", //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
-        "set_branch_infobase", "preview_project_commit", "confirm_project_commit", "write_change_artifact", "coordinate_change", "publish_verified_commit", "prepare_harness_worktree", "inspect_openspec", "manage_harness_run", "manage_openspec_change", "stage_verified_entries"); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
+        "set_branch_infobase", "preview_project_commit", "confirm_project_commit", "write_change_artifact", "coordinate_change", "publish_verified_commit", "prepare_harness_worktree", "inspect_openspec", "manage_harness_run", "manage_openspec_change", "stage_verified_entries", "manage_project_cache", "manage_openspec_intent"); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$
 
     private final String id;
     private final String displayName;

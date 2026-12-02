@@ -44,7 +44,7 @@ public final class PreviewProjectCommitTool implements IMcpTool
     {
         return JsonSchemaBuilder.object().stringProperty("snapshotId", "ID returned by capture_project_snapshot.", true)
             .stringArrayProperty("entryIds", "1 to 100 distinct changed entry IDs from the snapshot.", true)
-            .objectProperty("buildReview", "Build scope: repoId, projectName, changeId, optional exact artifacts and pinned dependencies.")
+            .objectProperty("buildReview", "Build scope: repoId, projectName, changeId, optional exact artifacts and pinned dependencies. Step 5 adds profile=step5, repositoryGateId and decisionInputs.")
             .stringProperty("message", "Final commit message, up to 8192 UTF-8 bytes.", true).build();
     }
 
@@ -64,6 +64,9 @@ public final class PreviewProjectCommitTool implements IMcpTool
             .objectArrayProperty("inputs", "Ordered project revisions, trees and fingerprints.")
             .stringProperty("message", "Commit message retained in the plan.")
             .objectArrayProperty("entries", "Selected paths and content IDs, with both paths for identified renames.")
+            .stringProperty("historyCursor", "Continue proving an unresolved pinned dependency before preview.")
+            .stringProperty("reason", "Reason a dependency's historical proof is incomplete.")
+            .booleanProperty("complete", "False during incomplete historical verification.")
             .stringProperty("error", "Reason the plan was refused.").build();
     }
 
@@ -96,6 +99,10 @@ public final class PreviewProjectCommitTool implements IMcpTool
         {
             return ProjectSnapshotService.previewCommit(snapshotId, entryIds,
                 JsonUtils.extractStringArgument(params, "message"), BuildReview.parse(JsonUtils.extractStringArgument(params, "buildReview"))).toJson();
+        }
+        catch (com.ditrix.edt.mcp.server.utils.snapshot.CommitReachability.Pending pending)
+        {
+            return pending.result().toJson();
         }
         catch (IOException e)
         {

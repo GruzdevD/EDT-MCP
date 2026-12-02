@@ -21,6 +21,46 @@ public class ChangeArtifactsTest
     @Rule public TemporaryFolder temp = new TemporaryFolder();
 
     @Test
+    public void markdownAppendKeepsVerbatimBytesAndOriginalReceiptAfterAnotherAuthorWrites() throws Exception
+    {
+        org.junit.Assume.assumeTrue(System.getProperty("os.name").startsWith("Windows"));
+        var root = temp.newFolder("markdown").toPath();
+        var change = Files.createDirectories(root.resolve("openspec/changes/feature"));
+        var path = change.resolve("iteration-log.md");
+        byte[] prefix = "# Existing\r\n<!-- edt-build-event legacy AA== -->".getBytes(StandardCharsets.UTF_8);
+        byte[] fragment = "\n\n## Цикл тестов\r\nСогласовано.\n".getBytes(StandardCharsets.UTF_8);
+        byte[] later = "\nLater event.\r\n".getBytes(StandardCharsets.UTF_8);
+        Files.write(path, prefix);
+        try (var git = Git.init().setDirectory(root.toFile()).call())
+        {
+            var q = new ChangeArtifacts.Query("r", "Base", git.getRepository().getFullBranch(), "feature", null);
+            var key = new ChangeArtifacts.Key("iterationLog", null);
+            String revision = ChangeArtifacts.revision(q, key, prefix).revision();
+            var first = new ChangeArtifactWriter.Request(q, key, "appendMarkdown", revision,
+                java.util.UUID.randomUUID().toString(), null);
+            var disk = new ChangeArtifacts.Disk(WindowsSourceTree.load(), git.getRepository(), change);
+            var receipt = ChangeArtifactWriter.appendMarkdown(disk, first, fragment, "writer-a").toJson();
+            var recorded = JsonParser.parseString(receipt).getAsJsonObject().getAsJsonObject("artifact");
+            var current = Files.readAllBytes(path);
+            assertArrayEquals(prefix, java.util.Arrays.copyOfRange(current, 0, prefix.length));
+            assertArrayEquals(fragment, java.util.Arrays.copyOfRange(current, prefix.length, current.length));
+            assertEquals(ProjectSourceManifest.contentIdOf(current), recorded.get("digest").getAsString());
+            assertArrayEquals(current, disk.bytes("iteration-log.md"));
+            var second = new ChangeArtifactWriter.Request(q, key, "appendMarkdown", recorded.get("revision").getAsString(),
+                java.util.UUID.randomUUID().toString(), null);
+            ChangeArtifactWriter.appendMarkdown(disk, second, later, "writer-b");
+            byte[] finalBytes = Files.readAllBytes(path);
+            var reopened = new ChangeArtifacts.Disk(WindowsSourceTree.load(), git.getRepository(), change);
+            assertEquals(receipt, ChangeArtifactWriter.appendMarkdown(reopened, first, fragment, "writer-a").toJson());
+            assertThrows(ChangeArtifactWriter.Conflict.class, () -> ChangeArtifactWriter.appendMarkdown(reopened, first, later, "writer-a"));
+            assertThrows(ChangeArtifactWriter.Conflict.class, () -> ChangeArtifactWriter.appendMarkdown(reopened, first, fragment, "writer-b"));
+            var stale = new ChangeArtifactWriter.Request(q, key, "appendMarkdown", revision, java.util.UUID.randomUUID().toString(), null);
+            assertThrows(ChangeArtifactWriter.Conflict.class, () -> ChangeArtifactWriter.appendMarkdown(reopened, stale, later, "writer-b"));
+            assertArrayEquals(finalBytes, Files.readAllBytes(path));
+        }
+    }
+
+    @Test
     public void exclusiveTransactionRejectsRacingEditorAndRollsBackOnConflict() throws Exception
     {
         var folder = temp.newFolder("change").toPath();

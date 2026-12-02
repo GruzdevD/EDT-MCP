@@ -35,12 +35,14 @@ public final class CoordinateChangeTool implements IMcpTool
         if (missing != null) { return missing; }
         try
         {
-            var r = new ChangeTransition.Request(arg(params,"operation"),arg(params,"sessionId"),arg(params,"replacementId"),
-                arg(params,"purpose"),arg(params,"expectedRevision"),arg(params,"checkpoint"));
-            return ChangeTransition.execute(ReadChangeArtifactTool.query(params),r,arg(params,"ownerKey")).toJson();
+            var r = new ChangeTransition.Request(JsonUtils.extractStringArgument(params, "operation"),
+                JsonUtils.extractStringArgument(params, "sessionId"), JsonUtils.extractStringArgument(params, "replacementId"),
+                JsonUtils.extractStringArgument(params, "purpose"), JsonUtils.extractStringArgument(params, "expectedRevision"),
+                JsonUtils.extractStringArgument(params, "checkpoint"));
+            return ChangeTransition.execute(ReadChangeArtifactTool.query(params), r,
+                JsonUtils.extractStringArgument(params, "ownerKey")).toJson();
         }
         catch (IOException e) { return ToolResult.error(e.getMessage()).toJson(); }
         catch (RuntimeException | LinkageError e) { return ToolResult.error("Invalid transition or unavailable storage.").toJson(); }
     }
-    private static String arg(Map<String,String> params,String key) { return JsonUtils.extractStringArgument(params,key); }
 }

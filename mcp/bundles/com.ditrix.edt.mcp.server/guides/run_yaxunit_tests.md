@@ -259,3 +259,9 @@ stopped through EDT's own application lifecycle and the run is retried ONCE — 
 Pass exactly one of candidateInputsId (an unexpired preview) or commitSource (repoId, projectName, branch, commitSha and ordered dependencies). Each call creates a new background job and a private infobase. Poll the returned jobId. The result records the ordered source manifest, descriptors, seed, tool identities, requested selectors and executed test names.
 
 To keep a review baseline, add retainCycle with repoId, projectName, branch, changeId, cycle, testProjects and revisions. Obtain the exact revisions for proposal, design, tasks and every delta/<capability> from read_change_artifact. The server reserves space before accepting the job and retains the first failed or broken run for seven days. Recover results and compare them using inspect_change_evidence.
+For an isolated commit run, a `history_in_progress` result supplies the
+unresolved project's repo, branch, SHA and `historyCursor`. Repeat the run
+request with that cursor on `commitSource` or on the matching dependency.
+Keep earlier cursors while proving the remaining inputs. The server creates
+the job only after every required SHA is proven reachable. A proof visits up
+to 4,096 unique commits per request and 8,192 in total.

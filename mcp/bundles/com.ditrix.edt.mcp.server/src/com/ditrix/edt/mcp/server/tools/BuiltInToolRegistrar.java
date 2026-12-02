@@ -29,6 +29,8 @@ import com.ditrix.edt.mcp.server.tools.impl.PrepareHarnessWorktreeTool;
 import com.ditrix.edt.mcp.server.tools.impl.InspectOpenSpecTool;
 import com.ditrix.edt.mcp.server.tools.impl.ManageHarnessRunTool;
 import com.ditrix.edt.mcp.server.tools.impl.ManageOpenSpecChangeTool;
+import com.ditrix.edt.mcp.server.tools.impl.ManageOpenSpecIntentTool;
+import com.ditrix.edt.mcp.server.tools.impl.ManageProjectCacheTool;
 import com.ditrix.edt.mcp.server.tools.impl.ReadChangeArtifactTool;
 import com.ditrix.edt.mcp.server.tools.impl.StageVerifiedEntriesTool;
 import com.ditrix.edt.mcp.server.tools.impl.ResolveProjectReviewTool;
@@ -283,6 +285,8 @@ public final class BuiltInToolRegistrar
         catalogue.add(new InspectOpenSpecTool());
         catalogue.add(new ManageHarnessRunTool());
         catalogue.add(new ManageOpenSpecChangeTool());
+        catalogue.add(new ManageOpenSpecIntentTool());
+        catalogue.add(new ManageProjectCacheTool());
         catalogue.add(new ReadChangeArtifactTool());
         catalogue.add(new StageVerifiedEntriesTool());
         catalogue.add(new ResolveProjectReviewTool());

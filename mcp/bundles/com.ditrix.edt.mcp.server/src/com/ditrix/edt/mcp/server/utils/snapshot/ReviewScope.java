@@ -20,8 +20,18 @@ import com.google.gson.JsonObject;
 record ReviewScope(String repoId, String workTree, Set<String> branches, Set<String> stageBranches,
     Map<String, Set<String>> changes, Set<String> perimeterPaths, boolean repositoryInventory, boolean repositoryContent,
     Map<String, Map<String,String>> publishTargets, Set<String> contextBranches, Set<String> ignoreBranches,
-    Map<String,Map<String,String>> compareTargets, Set<String> runBranches, Map<String,Set<String>> changePrefixes)
+    Map<String,Map<String,String>> compareTargets, Set<String> runBranches, Map<String,Set<String>> changePrefixes,
+    boolean cacheRead, boolean cacheWrite, Set<String> intentBranches)
 {
+    ReviewScope(String repoId, String workTree, Set<String> branches, Set<String> stageBranches,
+        Map<String, Set<String>> changes, Set<String> perimeterPaths, boolean inventory, boolean content,
+        Map<String, Map<String,String>> publishTargets, Set<String> contextBranches, Set<String> ignoreBranches,
+        Map<String,Map<String,String>> compareTargets, Set<String> runBranches, Map<String,Set<String>> changePrefixes)
+    {
+        this(repoId, workTree, branches, stageBranches, changes, perimeterPaths, inventory, content, publishTargets,
+            contextBranches, ignoreBranches, compareTargets, runBranches, changePrefixes, false, false, Set.of());
+    }
+
     ReviewScope(String repoId, String workTree, Set<String> branches, Set<String> stageBranches,
         Map<String, Set<String>> changes, Set<String> perimeterPaths, boolean inventory, boolean content)
     {
@@ -36,7 +46,11 @@ record ReviewScope(String repoId, String workTree, Set<String> branches, Set<Str
     {
         this(repoId,workTree,branches,stageBranches,changes,Set.of());
     }
-    ReviewScope { perimeterPaths = perimeterPaths == null ? Set.of() : Set.copyOf(perimeterPaths); }
+    ReviewScope
+    {
+        perimeterPaths = perimeterPaths == null ? Set.of() : Set.copyOf(perimeterPaths);
+        intentBranches = intentBranches == null ? Set.of() : Set.copyOf(intentBranches);
+    }
     ReviewScope(String repoId, String workTree, Set<String> branches)
     {
         this(repoId, workTree, branches, Set.of(), Map.of());
@@ -89,10 +103,13 @@ record ReviewScope(String repoId, String workTree, Set<String> branches, Set<Str
         Set<String> contextBranches = SnapshotSourcePolicy.commitBranches(review.get("contextBranches"));
         Set<String> ignore = SnapshotSourcePolicy.commitBranches(review.get("ignoreBranches"));
         Set<String> runs = SnapshotSourcePolicy.commitBranches(review.get("runBranches"));
-        if (!branches.containsAll(contextBranches) || !branches.containsAll(ignore) || !branches.containsAll(runs)) { throw SnapshotSourcePolicy.denied(); }
+        Set<String> intents = SnapshotSourcePolicy.commitBranches(review.get("intentBranches"));
+        if (!branches.containsAll(contextBranches) || !branches.containsAll(ignore) || !branches.containsAll(runs)
+            || !contextBranches.containsAll(intents)) { throw SnapshotSourcePolicy.denied(); }
         return new ReviewScope(id, location, branches, stage, Map.copyOf(changes), paths,
             flag(review, "repositoryInventory"), flag(review, "repositoryContent"), targets(review,"publishTargets",branches),
-            contextBranches,ignore,targets(review,"compareTargets",branches),runs,actions(review,"changePrefixes"));
+            contextBranches,ignore,targets(review,"compareTargets",branches),runs,actions(review,"changePrefixes"),
+            flag(review, "cacheRead"),flag(review, "cacheWrite"),intents);
     }
 
     boolean allows(String branch,String change,String permission) throws IOException
@@ -105,6 +122,11 @@ record ReviewScope(String repoId, String workTree, Set<String> branches, Set<Str
             .map(entry -> entry.getValue().contains(permission)).orElse(false))
         { return false; }
         if ("create".equals(permission)) { return true; }
+        return managed(branch, change);
+    }
+
+    boolean managed(String branch, String change) throws IOException
+    {
         Path git = Path.of(workTree).resolve(".git");
         try (var receipts = WindowsSourceTree.load().openRepositoryDirectory(git,git.resolve("openspec-creates"),false,true))
         {

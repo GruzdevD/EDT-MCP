@@ -50,6 +50,8 @@ final class WindowsSourceTree
     private static final int FILE_ID_BOTH_DIRECTORY_INFO = 10;
     private static final int FILE_ID_BOTH_DIRECTORY_RESTART_INFO = 11;
     private static final int ERROR_NO_MORE_FILES = 18;
+    private static final int FILE_NOTIFY_CHANGE_NAMES_AND_ATTRIBUTES = 0x00000007;
+    private static final int WAIT_TIMEOUT = 0x00000102;
 
     private final Kernel32 kernel;
     private final NtDll nt;
@@ -207,6 +209,11 @@ final class WindowsSourceTree
 
     record Entry(String name, boolean directory, boolean reparsePoint) { }
 
+    interface NamespaceWatch extends Handle
+    {
+        void requireUnchanged() throws IOException;
+    }
+
     interface Handle extends AutoCloseable
     {
         @Override
@@ -259,6 +266,97 @@ final class WindowsSourceTree
         int length = kernel.GetFinalPathNameByHandleW(dir.opened.handle,path,path.length,1);
         if (length < 1 || length >= path.length) { throw unavailable(); }
         return new WString(new String(path,0,length) + "\\" + name);
+    }
+
+    interface ReplacementNamespace
+    {
+        List<Entry> entries() throws IOException;
+        byte[] owner(String lock) throws IOException;
+        byte[] receipt(String name) throws IOException;
+    }
+
+    @FunctionalInterface
+    interface ReplacementAction<T> { T apply(ReplacementNamespace namespace) throws IOException; }
+
+    /** Reserve the actual mkdir namespace until the caller's mutation is durable. Always roll back the reservation. */
+    <T> T withReplacementNamespace(Directory git, ReplacementAction<T> action) throws IOException
+    {
+        String name = "harness-replacement";
+        boolean exists;
+        try (var directory = git.childIfPresent(name))
+        {
+            exists = directory != null;
+        }
+        WString original = childPath(git, name);
+        Ktm manager = Native.load("KtmW32", Ktm.class);
+        // A finite deadline could release the reservation while the separately committed mutation is in flight.
+        Pointer tx = manager.CreateTransaction(null, null, 0, 0, 0, 0, null);
+        if (tx == null || Pointer.nativeValue(tx) == -1)
+        {
+            throw new WorktreeAdmission.Conflict("unknown");
+        }
+        try
+        {
+            WString guarded = original;
+            boolean reserved;
+            if (exists)
+            {
+                guarded = childPath(git, "edt-admission-" + java.util.UUID.randomUUID());
+                reserved = kernel.MoveFileTransactedW(original, guarded, null, null, 0, tx);
+            }
+            else
+            {
+                reserved = kernel.CreateDirectoryTransactedW(null, original, null, tx);
+            }
+            if (!reserved)
+            {
+                throw new IOException("Replacement namespace " + (exists ? "rename" : "create")
+                    + " failed with Win32 error " + Native.getLastError() + ".");
+            }
+            String path = guarded.toString();
+            return action.apply(new ReplacementNamespace() {
+                @Override
+                public List<Entry> entries() throws IOException
+                {
+                    if (!exists) { return List.of(); }
+                    try (var view = new Directory(txOpen(tx, new WString(path), true, git.opened.volume)))
+                    {
+                        return view.entries(4096);
+                    }
+                }
+
+                @Override
+                public byte[] owner(String lock) throws IOException
+                {
+                    if (!isComponent(lock)) { throw unavailable(); }
+                    // The directory was seen in our transaction; validate it before traversing owner.json.
+                    String directory = path + "\\" + lock;
+                    try (var pinned = txOpen(tx, new WString(directory), true, git.opened.volume))
+                    {
+                        return txReadIfPresent(tx, new WString(directory + "\\owner.json"), pinned.volume, 4096);
+                    }
+                }
+
+                @Override
+                public byte[] receipt(String receipt) throws IOException
+                {
+                    if (!isComponent(receipt)) { throw unavailable(); }
+                    return txReadIfPresent(tx, new WString(path + "\\" + receipt),
+                        git.opened.volume, ChangeArtifacts.MAX_BYTES);
+                }
+            });
+        }
+        finally
+        {
+            try
+            {
+                manager.RollbackTransaction(tx);
+            }
+            finally
+            {
+                kernel.CloseHandle(tx);
+            }
+        }
     }
 
     byte[] write(Pointer tx,Directory parent,String name,boolean create,int limit,Replacement replacement) throws IOException
@@ -374,6 +472,22 @@ final class WindowsSourceTree
         int flags = FILE_FLAG_OPEN_REPARSE_POINT | (directory ? FILE_FLAG_BACKUP_SEMANTICS : 0);
         return check(kernel.CreateFileTransactedW(path,0x80000000,FILE_SHARE_READ | FILE_SHARE_WRITE,null,OPEN_EXISTING,
             flags,null,tx,null,null),directory,volume);
+    }
+
+    private byte[] txReadIfPresent(Pointer tx, WString path, int volume, int limit) throws IOException
+    {
+        Pointer handle = kernel.CreateFileTransactedW(path, 0x80000000, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            null, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, null, tx, null, null);
+        if (handle == null || Pointer.nativeValue(handle) == -1)
+        {
+            int error = Native.getLastError();
+            if (error == 2 || error == 3) { return null; } // FILE_NOT_FOUND, PATH_NOT_FOUND
+            throw unavailable();
+        }
+        try (var file = check(handle, false, volume))
+        {
+            return file.read(limit);
+        }
     }
 
     /** Delete only this exact owner record and its empty lock directory in one NTFS transaction. */
@@ -552,6 +666,46 @@ final class WindowsSourceTree
         PinnedFile pinFileIfPresent(String name) throws IOException
         {
             return openChild(opened, name, false, true);
+        }
+
+        NamespaceWatch watchNames(boolean subtree) throws IOException
+        {
+            char[] fileSystem = new char[32];
+            if (!kernel.GetVolumeInformationByHandleW(opened.handle, null, 0, null, null, null,
+                fileSystem, fileSystem.length) || !"NTFS".equals(Native.toString(fileSystem)))
+            {
+                throw new IOException("Repository capture requires local NTFS name notifications.");
+            }
+            char[] path = new char[32768];
+            int length = kernel.GetFinalPathNameByHandleW(opened.handle, path, path.length, 1);
+            if (length <= 0 || length >= path.length)
+            {
+                throw unavailable();
+            }
+            // Namespace and reparse changes. Contents are protected separately by read-only sharing.
+            Pointer watch = kernel.FindFirstChangeNotificationW(new WString(new String(path, 0, length)),
+                subtree, FILE_NOTIFY_CHANGE_NAMES_AND_ATTRIBUTES);
+            if (watch == null || Pointer.nativeValue(watch) == -1)
+            {
+                throw new IOException("Repository capture could not establish NTFS name notifications.");
+            }
+            return new NamespaceWatch()
+            {
+                @Override
+                public void requireUnchanged() throws IOException
+                {
+                    if (kernel.WaitForSingleObject(watch, 0) != WAIT_TIMEOUT)
+                    {
+                        throw new IOException("Repository namespace changed during capture. Retry the snapshot.");
+                    }
+                }
+
+                @Override
+                public void close()
+                {
+                    kernel.FindCloseChangeNotification(watch);
+                }
+            };
         }
 
         private byte[] read(String name, int maxBytes, boolean allowMissing) throws IOException
@@ -764,6 +918,11 @@ final class WindowsSourceTree
         Pointer CreateFileW(WString name, int access, int share, Pointer security, int disposition, int flags,
             Pointer template);
         int GetFileType(Pointer handle);
+        boolean GetVolumeInformationByHandleW(Pointer handle, char[] label, int labelSize, Pointer serial,
+            Pointer maximumComponent, Pointer flags, char[] fileSystem, int fileSystemSize);
+        Pointer FindFirstChangeNotificationW(WString path, boolean subtree, int filter);
+        boolean FindCloseChangeNotification(Pointer handle);
+        int WaitForSingleObject(Pointer handle, int milliseconds);
         boolean GetFileInformationByHandle(Pointer handle, Pointer information);
         boolean GetFileInformationByHandleEx(Pointer handle, int informationClass, Pointer information, int size);
         boolean ReadFile(Pointer handle, byte[] bytes, int size, IntByReference read, Pointer overlapped);

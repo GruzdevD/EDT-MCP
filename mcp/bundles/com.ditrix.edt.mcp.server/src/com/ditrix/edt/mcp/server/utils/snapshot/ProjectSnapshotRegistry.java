@@ -147,7 +147,19 @@ final class ProjectSnapshotRegistry<Owner>
                 size += 256 + 2L * entry.path().length() + size(entry.head()) + size(entry.index()) + size(entry.disk());
             }
         }
+        if (snapshot.repository() != null)
+        {
+            for (var entry : snapshot.repository().entries())
+            {
+                size += 352 + 2L * entry.path().length() + size(entry.head()) + size(entry.index()) + size(entry.disk());
+            }
+        }
         return size;
+    }
+
+    private static long size(RepositoryWorkTreeSnapshot.Side side)
+    {
+        return side == null ? 0 : size(side.content());
     }
 
     private static long size(Version version)

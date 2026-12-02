@@ -33,11 +33,26 @@ final class ProjectCommitJournal implements AutoCloseable
     private static final int MAX_BYTES = 2 * 1024 * 1024;
     private static final int MAX_ENTRIES = 64;
     private static final Duration RESULT_TTL = Duration.ofMinutes(10);
+    private static final Duration ARCHIVE_TTL = Duration.ofDays(7);
 
     enum Phase { PREPARED, PUBLISHED, COMMITTED }
 
-    record Scope(String workTree, List<Grant> grants, List<Grant> selected, BuildReview build,boolean atomicPhase)
+    record ArchiveRoute(String repoId, String projectName, String changeId, String validationReceiptId)
     {
+        boolean matches(ChangeArtifacts.Query q)
+        {
+            return repoId.equals(q.repoId()) && projectName.equals(q.projectName()) && changeId.equals(q.changeId());
+        }
+    }
+
+    record Scope(String workTree, List<Grant> grants, List<Grant> selected, BuildReview build,boolean atomicPhase,
+        ArchiveRoute archive)
+    {
+        Scope(String workTree,List<Grant> grants,List<Grant> selected,BuildReview build,boolean atomicPhase)
+        {
+            this(workTree,grants,selected,build,atomicPhase,null);
+        }
+
         Scope(String workTree,List<Grant> grants,List<Grant> selected,BuildReview build)
         {
             this(workTree,grants,selected,build,false);
@@ -48,7 +63,7 @@ final class ProjectCommitJournal implements AutoCloseable
             this(workTree, grants, selected, null);
         }
 
-        Duration retention() { return build == null ? RESULT_TTL : Duration.ofDays(7); }
+        Duration retention() { return build == null && archive == null ? RESULT_TTL : ARCHIVE_TTL; }
     }
 
     record Receipt(String owner, Scope scope, Prepared prepared, Phase phase, long expiresAt)
@@ -129,12 +144,54 @@ final class ProjectCommitJournal implements AutoCloseable
         {
             return null;
         }
-        if (!MessageDigest.isEqual(owner.getBytes(StandardCharsets.US_ASCII),
-            receipt.owner().getBytes(StandardCharsets.US_ASCII)) || expired(receipt))
+        if (!sameOwner(receipt,owner) || expired(receipt))
         {
             throw new IOException("The commit plan is unavailable. Request a new preview.");
         }
         return receipt;
+    }
+
+    Receipt findArchive(UUID id, String owner) throws IOException
+    {
+        Receipt receipt = read(path(id));
+        if (receipt == null || receipt.scope().archive() == null) { return null; }
+        if (!sameOwner(receipt,owner)) { throw SnapshotSourcePolicy.denied(); }
+        return receipt;
+    }
+
+    record ArchiveMatch(UUID planId, Receipt receipt) { }
+
+    @FunctionalInterface
+    interface OwnerTag { String tag(UUID planId) throws IOException; }
+
+    List<ArchiveMatch> discoverArchives(ChangeArtifacts.Query q, String workTree, UUID planId, String commitSha,
+        OwnerTag owner) throws IOException
+    {
+        var matches = new java.util.ArrayList<ArchiveMatch>();
+        try (var files = Files.newDirectoryStream(root, "*.json"))
+        {
+            for (Path file : files)
+            {
+                var receipt = read(file);
+                if (receipt == null || receipt.phase() != Phase.COMMITTED || receipt.scope().archive() == null
+                    || !receipt.scope().archive().matches(q) || !receipt.scope().workTree().equalsIgnoreCase(workTree)
+                    || !receipt.prepared().branch().equals(q.branch())
+                    || commitSha != null && !receipt.prepared().commit().equalsIgnoreCase(commitSha)) { continue; }
+                String name = file.getFileName().toString();
+                UUID id = UUID.fromString(name.substring(0,name.length() - 5));
+                if ((planId == null || planId.equals(id)) && sameOwner(receipt,owner.tag(id)))
+                {
+                    matches.add(new ArchiveMatch(id,receipt));
+                }
+            }
+        }
+        return List.copyOf(matches);
+    }
+
+    private static boolean sameOwner(Receipt receipt,String owner)
+    {
+        return MessageDigest.isEqual(owner.getBytes(StandardCharsets.US_ASCII),
+            receipt.owner().getBytes(StandardCharsets.US_ASCII));
     }
 
     java.util.List<Object> discover(ReviewEvidence.Request query,
@@ -258,7 +315,12 @@ final class ProjectCommitJournal implements AutoCloseable
                 }
                 if (expired(receipt))
                 {
-                    Files.delete(file);
+                    // Preserve an expired archive identity for one more retention window so retries
+                    // and lookup can distinguish expiry from an unknown plan without renewing the receipt.
+                    if (receipt.scope().archive() == null || clock.millis() - receipt.expiresAt() >= ARCHIVE_TTL.toMillis())
+                    {
+                        Files.delete(file);
+                    }
                     continue;
                 }
                 if (!receipt.scope().atomicPhase() && receipt.phase() != Phase.COMMITTED && workTree.equalsIgnoreCase(receipt.scope().workTree()))
@@ -273,7 +335,7 @@ final class ProjectCommitJournal implements AutoCloseable
         }
     }
 
-    private boolean expired(Receipt receipt)
+    boolean expired(Receipt receipt)
     {
         return receipt.phase() == Phase.COMMITTED && clock.millis() >= receipt.expiresAt();
     }

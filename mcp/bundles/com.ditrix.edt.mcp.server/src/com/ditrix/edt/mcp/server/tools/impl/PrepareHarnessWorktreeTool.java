@@ -13,12 +13,15 @@ public final class PrepareHarnessWorktreeTool implements IMcpTool
     public static final String NAME = "prepare_harness_worktree";
     @Override public String getName() { return NAME; }
     @Override public ResponseType getResponseType() { return ResponseType.JSON; }
-    @Override public String getDescription() { return "Prepare harness ignore rules or compare tips with an authorized remote."; }
+    @Override public String getDescription() { return "Check local harness locks, prepare ignore rules, or compare authorized branch tips."; }
     @Override public String getInputSchema()
     {
         return JsonSchemaBuilder.object().stringProperty("repoId","Authorized alias.",true).stringProperty("projectName","EDT project.",true)
-            .stringProperty("branch","Full checked-out branch.",true).enumProperty("operation","Bootstrap operation.",true,"ignore","compare")
-            .stringProperty("remote","Configured remote alias for compare.").build();
+            .stringProperty("branch","Full checked-out branch.",true)
+            .enumProperty("operation","Bootstrap operation.",true,"preflight","ignore","compare")
+            .stringProperty("remote","Configured remote alias for compare.")
+            .stringProperty("ticket","Optional exact ticket key for the archived change check.")
+            .stringProperty("ownerKey","Optional originating runtime key for preflight ownership.").build();
     }
     @Override public String getOutputSchema()
     {
@@ -27,16 +30,18 @@ public final class PrepareHarnessWorktreeTool implements IMcpTool
             .stringProperty("localSha","Local tip.").stringProperty("remoteSha","Remote tip.")
             .integerProperty("ahead","Commits only on local branch.").integerProperty("behind","Commits only on remote branch.").build();
     }
-    @Override public String execute(Map<String,String> p)
+    @Override public String execute(Map<String,String> params)
     {
-        String missing = JsonUtils.requireArguments(p,"repoId","projectName","branch","operation");
+        String missing = JsonUtils.requireArguments(params,"repoId","projectName","branch","operation");
         if (missing != null) { return missing; }
         try
         {
-            return HarnessBootstrap.run(arg(p,"repoId"),arg(p,"projectName"),arg(p,"branch"),arg(p,"operation"),arg(p,"remote")).toJson();
+            return HarnessBootstrap.run(JsonUtils.extractStringArgument(params, "repoId"),
+                JsonUtils.extractStringArgument(params, "projectName"), JsonUtils.extractStringArgument(params, "branch"),
+                JsonUtils.extractStringArgument(params, "operation"), JsonUtils.extractStringArgument(params, "remote"),
+                JsonUtils.extractStringArgument(params, "ticket"), JsonUtils.extractStringArgument(params, "ownerKey")).toJson();
         }
         catch (IOException e) { return ToolResult.error(e.getMessage()).toJson(); }
         catch (RuntimeException | LinkageError e) { return ToolResult.error("Bootstrap unavailable.").toJson(); }
     }
-    private static String arg(Map<String,String> p,String k) { return JsonUtils.extractStringArgument(p,k); }
 }

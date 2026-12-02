@@ -45,7 +45,12 @@ final class ReviewMaterials
 
     void documents(Cycle cycle,String sha,Map<String,String> expected) throws IOException
     {
-        var q = new ChangeArtifacts.Query(cycle.repoId(),cycle.projectName(),cycle.branch(),cycle.changeId(),sha);
+        documents(cycle, sha, expected, null);
+    }
+
+    void documents(Cycle cycle, String sha, Map<String, String> expected, String historyCursor) throws IOException
+    {
+        var q = new ChangeArtifacts.Query(cycle.repoId(),cycle.projectName(),cycle.branch(),cycle.changeId(),sha,historyCursor);
         var listing = com.google.gson.JsonParser.parseString(ChangeArtifacts.read(q,"list",null,null).toJson()).getAsJsonObject();
         Set<String> seen = new HashSet<>();
         int total = 0;
